@@ -28,6 +28,8 @@ function makeCodeceptStub() {
       },
     },
     all: { before: 'event.all.before', result: 'event.all.result' },
+    workers: { before: 'event.workers.before', result: 'event.workers.result' },
+    emit: () => {},
     suite: { before: 'event.suite.before', after: 'event.suite.after' },
     test: {
       before: 'event.test.before',
@@ -160,7 +162,9 @@ describe('config resolution', () => {
 
     test('does not throw when all three required fields are present', () => {
       const { factory } = loadPlugin();
-      expect(() => factory({ apiKey: 'k', endpoint: 'https://rp/api/v1', project: 'proj' })).not.toThrow();
+      expect(() =>
+        factory({ apiKey: 'k', endpoint: 'https://rp/api/v1', project: 'proj' }),
+      ).not.toThrow();
     });
   });
 
@@ -386,6 +390,18 @@ describe('config resolution', () => {
       expect(launchOpts.id).toBe('external-launch-123');
     });
 
+    test('launchId option wins over RP_LAUNCH_ID', async () => {
+      process.env.RP_LAUNCH_ID = 'from-env';
+      const { RPClient } = await registerAndStart({
+        apiKey: 'k',
+        endpoint: 'https://rp/api/v1',
+        project: 'proj',
+        launchId: 'from-config',
+      });
+      const launchOpts = RPClient.mock.results[0].value.startLaunch.mock.calls[0][0];
+      expect(launchOpts.id).toBe('from-config');
+    });
+
     test('without RP_LAUNCH_ID the launch options do not carry an id key', async () => {
       const { RPClient } = await registerAndStart({
         apiKey: 'k',
@@ -427,6 +443,87 @@ describe('config resolution', () => {
       const { factory } = loadPlugin();
       factory(userConfig);
       expect(userConfig).toEqual(snapshot);
+    });
+  });
+
+  describe('failed test', () => {
+    test('error is sent once even if the next test starts during upload', async () => {
+      const ctx = await registerAndStart({
+        apiKey: 'k',
+        endpoint: 'https://rp/api/v1',
+        project: 'proj',
+      });
+      const { event } = ctx.codeceptjs;
+      const on = (name, ...args) => ctx.handlers.get(name)[0](...args);
+      const client = ctx.RPClient.mock.results[0].value;
+
+      on(event.step.failed, { tempId: 'step-tmp' });
+      const failing = on(event.test.failed, { title: 't', tempId: 'test-tmp' }, new Error('boom'));
+      on(event.test.before, { title: 'next' });
+      await failing;
+
+      expect(client.sendLog).toHaveBeenCalledTimes(1);
+      expect(client.sendLog.mock.calls[0][0]).toBe('step-tmp');
+    });
+  });
+
+  describe('run-workers launch', () => {
+    const config = { apiKey: 'k', endpoint: 'https://rp/api/v1', project: 'proj' };
+
+    async function fire(ctx, name, ...args) {
+      for (const h of ctx.handlers.get(name) || []) await h(...args);
+    }
+
+    function clientCalls(ctx) {
+      return ctx.RPClient.mock.results.map((r) => r.value);
+    }
+
+    test('main starts one launch, shares its id, finishes it with aggregated status', async () => {
+      const ctx = await registerAndStart(config, { fireBefore: false });
+      const { workers } = ctx.codeceptjs.event;
+
+      await fire(ctx, workers.before);
+      expect(process.env.RP_LAUNCH_ID).toBe('launch-1');
+
+      await fire(ctx, workers.result, { hasFailed: true });
+      const [client] = clientCalls(ctx);
+      expect(client.startLaunch).toHaveBeenCalledTimes(1);
+      expect(client.startLaunch.mock.calls[0][0].id).toBeUndefined();
+      expect(client.finishLaunch).toHaveBeenCalledTimes(1);
+      expect(client.finishLaunch.mock.calls[0][1].status).toBe('failed');
+    });
+
+    test('passed run finishes the launch as passed', async () => {
+      const ctx = await registerAndStart(config, { fireBefore: false });
+      const { workers } = ctx.codeceptjs.event;
+      await fire(ctx, workers.before);
+      await fire(ctx, workers.result, { hasFailed: false });
+      expect(clientCalls(ctx)[0].finishLaunch.mock.calls[0][1].status).toBe('passed');
+    });
+
+    test('worker joins the shared launch and never finishes it', async () => {
+      process.env.RP_LAUNCH_ID = 'launch-1';
+      const ctx = await registerAndStart(config);
+      await fire(ctx, ctx.codeceptjs.event.all.result);
+      const [client] = clientCalls(ctx);
+      expect(client.startLaunch.mock.calls[0][0].id).toBe('launch-1');
+      expect(client.finishLaunch).not.toHaveBeenCalled();
+    });
+
+    test('external RP_LAUNCH_ID is reused and not finished by main', async () => {
+      process.env.RP_LAUNCH_ID = 'external-launch-123';
+      const ctx = await registerAndStart(config, { fireBefore: false });
+      const { workers } = ctx.codeceptjs.event;
+      await fire(ctx, workers.before);
+      await fire(ctx, workers.result, { hasFailed: false });
+      expect(clientCalls(ctx)[0].finishLaunch).not.toHaveBeenCalled();
+    });
+
+    test('plain run is unchanged: launch started and finished, RP_LAUNCH_ID untouched', async () => {
+      const ctx = await registerAndStart(config);
+      await fire(ctx, ctx.codeceptjs.event.all.result);
+      expect(process.env.RP_LAUNCH_ID).toBeUndefined();
+      expect(clientCalls(ctx)[0].finishLaunch).toHaveBeenCalledTimes(1);
     });
   });
 });

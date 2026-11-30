@@ -1,6 +1,6 @@
 # ReportPortal Agent for CodeceptJS
 
-📋Beautiful enterprise-grade test reports integrated with [CodeceptJS](https://codecept.io) testing framework.
+Beautiful enterprise-grade test reports integrated with [CodeceptJS](https://codecept.io) testing framework.
 This helpes you integrate the test results of CodeceptJS with ReportPortal
 
 > Based on [CodeceptJS RPHelper by PeterNgTr](https://github.com/PeterNgTr/codeceptjs-rphelper).
@@ -11,9 +11,9 @@ This helpes you integrate the test results of CodeceptJS with ReportPortal
 
 When enabled this plugin sends information on test runs to ReportPortal server:
 
-* ✅status for failed and passed tests
-* 🔍step by step log
-* 🖼screenshots on failure are attached
+- status for failed and passed tests
+- step by step log
+- screenshots on failure are attached
 
 ## Installation
 
@@ -29,13 +29,13 @@ npm i @reportportal/agent-js-codecept --save
 > ReportPortal JavaScript agents (e.g. `agent-js-playwright`). The old names are
 > no longer supported, so update your `codecept.conf.js` when upgrading from 0.x.
 >
-> | Removed            | Use instead   |
-> |--------------------|---------------|
-> | `token`            | `apiKey`      |
-> | `projectName`      | `project`     |
-> | `launchName`       | `launch`      |
-> | `launchDescription`| `description` |
-> | `launchAttributes` | `attributes`  |
+> | Removed             | Use instead   |
+> | ------------------- | ------------- |
+> | `token`             | `apiKey`      |
+> | `projectName`       | `project`     |
+> | `launchName`        | `launch`      |
+> | `launchDescription` | `description` |
+> | `launchAttributes`  | `attributes`  |
 
 This plugin should be added in `codecept.conf.js`
 
@@ -69,19 +69,21 @@ To use this plugin you need to provide the following info:
 - `debug`: (optional) to turn on the debug for reportportal
 - `rerun`: (optional) to enable [rerun](https://github.com/reportportal/documentation/blob/master/src/md/src/DevGuides/rerun.md)
 - `rerunOf`: (optional) UUID of launch you want to rerun. If not specified, report portal will update the latest launch with the same name
+- `launchId`: (optional) ID of an already existing launch to report into. It must be in `IN_PROGRESS` status, and the agent does not finish it. With `run-workers`, the agent starts one launch and shares it across workers by itself.
 - `restClientConfig`: (optional) opaque object forwarded verbatim to the ReportPortal HTTP client. Use it to configure HTTP transport such as proxy, timeout, retry, and custom headers. See [`@reportportal/client-javascript` README](https://github.com/reportportal/client-javascript#http-client-options) for the accepted shape.
 
 ### Environment variables
 
-Four options accept an environment-variable fallback. The following environment
+Five options accept an environment-variable fallback. The following environment
 variables are recognised:
 
 | Env var        | Option     |
-|----------------|------------|
+| -------------- | ---------- |
 | `RP_API_KEY`   | `apiKey`   |
 | `RP_ENDPOINT`  | `endpoint` |
 | `RP_PROJECT`   | `project`  |
 | `RP_LAUNCH`    | `launch`   |
+| `RP_LAUNCH_ID` | `launchId` |
 
 **Precedence (highest to lowest):**
 
@@ -106,7 +108,7 @@ You can send logs to ReportPortal to current step / test by accessing this plugi
 const reportPortal = codeceptjs.container.plugins('reportportal');
 reportPortal.addLog({
   level: 'debug',
-  message: 'your message'
+  message: 'your message',
 });
 ```
 
@@ -114,21 +116,24 @@ To send attachment, use second parameter:
 
 ```js
 const reportPortal = codeceptjs.container.plugins('reportportal');
-reportPortal.addLog({
-  level: 'debug',
-  message: 'your message'
-}, {
-  name: 'screenshot.png',
-  type: 'image/png',
-  content: fs.readFileSync('output/screenshot.png')
-});
+reportPortal.addLog(
+  {
+    level: 'debug',
+    message: 'your message',
+  },
+  {
+    name: 'screenshot.png',
+    type: 'image/png',
+    content: fs.readFileSync('output/screenshot.png'),
+  },
+);
 ```
 
 See [`sendLog` method of ReportPortal JavaScript Client](https://github.com/reportportal/client-javascript#sendlog) for more oprtions.
 
 ### Get Report URL
 
-Once report is posted a special `reportportal.result` event is created. 
+Once report is posted a special `reportportal.result` event is created.
 
 You can use it to pass URL of a report into other plugins. For instance, you can use it to send Slack or Email notifications including a link to a report.
 
@@ -137,7 +142,7 @@ You can use it to pass URL of a report into other plugins. For instance, you can
 event.dispatcher.on('reportportal.result', (result) => {
   // use result.link as URL to report
   console.log('Report was published at', result.link);
-})
+});
 ```
 
 ## Todo

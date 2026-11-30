@@ -3,7 +3,11 @@ import * as path from 'path';
 import createDebug from 'debug';
 import deepClone from 'lodash.clonedeep';
 import RPClient from '@reportportal/client-javascript';
-import { STATUSES, TEST_ITEM_TYPES, PREDEFINED_LOG_LEVELS } from '@reportportal/client-javascript/constants';
+import {
+  STATUSES,
+  TEST_ITEM_TYPES,
+  PREDEFINED_LOG_LEVELS,
+} from '@reportportal/client-javascript/constants';
 import type {
   StartLaunchOptions,
   StartLaunchResponse,
@@ -14,15 +18,26 @@ import type {
   ClientResponse,
 } from '@reportportal/client-javascript/models';
 
-import { resolveConfig, requiredFields } from './config';
-import { metaStepsToArray, isEqualMetaStep, rpStatus } from './utils';
-import type { PluginConfig, ResolvedConfig, RpTest, RpSuite, RpStep } from './models';
+import { BaseReporter } from './base-reporter';
+import { resolveConfig, requiredFields, shareLaunchId } from './config';
+import { metaStepsToArray, isEqualMetaStep, rpStatus, errorMessage } from './utils';
+import type {
+  PluginConfig,
+  FullConfig,
+  RpTest,
+  RpSuite,
+  RpStep,
+  CodeceptError,
+  CodeceptOutput,
+  ScreenshotHelper,
+} from './models';
 
 const debug = createDebug('codeceptjs:reportportal');
-const { event, recorder, output, container } = codeceptjs;
+const { event, recorder, container } = codeceptjs;
+const output = codeceptjs.output as CodeceptOutput;
 
-const helpers = container.helpers() as Record<string, any>;
-let helper: any;
+const helpers = container.helpers() as Record<string, ScreenshotHelper>;
+let helper: ScreenshotHelper | undefined;
 
 const screenshotHelpers = [
   'WebDriver',
@@ -40,44 +55,65 @@ for (const helperName of screenshotHelpers) {
   }
 }
 
-function plugin(config: PluginConfig) {
-  const resolved: ResolvedConfig = resolveConfig(config);
+class ReportPortalPlugin extends BaseReporter {
+  private readonly config: FullConfig;
 
-  for (const field of requiredFields) {
-    if (!resolved[field]) {
-      throw new Error(
-        `ReportPortal config is invalid. Key ${field} is missing in config.\nRequired fields: ${requiredFields} `,
-      );
+  private rpClient!: RPClient;
+
+  private launchObj?: ClientResponse<StartLaunchResponse | StartLaunchOptions>;
+
+  private suiteObj: ClientResponse<StartTestItemResponse> | null = null;
+
+  private testObj: ClientResponse<StartTestItemResponse> | null = null;
+
+  private stepObj: ClientResponse<StartTestItemResponse> | null = null;
+
+  private failedStep: RpStep | null = null;
+
+  private suiteStatus = STATUSES.PASSED;
+
+  private launchStatus = STATUSES.PASSED;
+
+  private currentMetaSteps: RpStep[] = [];
+
+  constructor(config: PluginConfig) {
+    const fullConfig = resolveConfig(config);
+
+    for (const field of requiredFields) {
+      if (!fullConfig[field]) {
+        throw new Error(
+          `ReportPortal config is invalid. Key ${field} is missing in config.\nRequired fields: ${requiredFields} `,
+        );
+      }
     }
+
+    super();
+    this.config = fullConfig;
   }
 
-  let launchObj: ClientResponse<StartLaunchResponse | StartLaunchOptions> | undefined;
-  let suiteObj: ClientResponse<StartTestItemResponse> | undefined;
-  let testObj: ClientResponse<StartTestItemResponse> | null = null;
-  let stepObj: ClientResponse<StartTestItemResponse> | null = null;
-  let failedStep: RpStep | null = null;
-  let rpClient: RPClient;
+  addLog = (data: LogOptions, file?: Attachment): void => {
+    const obj = this.stepObj || this.testObj;
+    if (obj) this.rpClient.sendLog(obj.tempId, data, file);
+  };
 
-  let suiteStatus = STATUSES.PASSED;
-  let launchStatus = STATUSES.PASSED;
-  let currentMetaSteps: RpStep[] = [];
-
-  function logCurrent(data: LogOptions, file?: Attachment): void {
-    const obj = stepObj || testObj;
-    if (obj) rpClient.sendLog(obj.tempId, data, file);
+  onWorkersBegin() {
+    recorder.add(async () => {
+      const launchId = await this.connect();
+      shareLaunchId(launchId);
+    });
   }
 
-  event.dispatcher.on(event.all.before, async () => {
-    launchObj = startLaunch();
-    try {
-      await launchObj.promise;
-    } catch (err) {
-      output.error("❌ Can't connect to ReportPortal, exiting...");
-      output.error(err as any);
-      process.exit(1);
-    }
-    // `output.print` is missing from the CodeceptJS typings.
-    (output as any).print(`📋 Writing results to ReportPortal: ${resolved.project} > ${resolved.endpoint}`);
+  async onWorkersEnd(result: CodeceptJS.Result) {
+    if (this.config.launchId) return;
+    this.launchStatus = result.hasFailed ? STATUSES.FAILED : STATUSES.PASSED;
+    await this.finishLaunch();
+  }
+
+  async onBegin() {
+    await this.connect();
+    output.print(
+      `Writing results to ReportPortal: ${this.config.project} > ${this.config.endpoint}`,
+    );
 
     const outputLog = output.log;
     const outputDebug = output.debug;
@@ -85,104 +121,109 @@ function plugin(config: PluginConfig) {
 
     output.log = (message: string) => {
       outputLog(message);
-      logCurrent({ level: 'trace', message });
+      this.addLog({ level: PREDEFINED_LOG_LEVELS.TRACE, message });
     };
 
     output.debug = (message: string) => {
       outputDebug(message);
-      logCurrent({ level: 'debug', message });
+      this.addLog({ level: PREDEFINED_LOG_LEVELS.DEBUG, message });
     };
 
     output.error = (message: string) => {
       outputError(message);
-      logCurrent({ level: 'error', message });
+      this.addLog({ level: PREDEFINED_LOG_LEVELS.ERROR, message });
     };
-  });
+  }
 
-  event.dispatcher.on(event.suite.before, (suite: RpSuite) => {
+  onSuiteBegin(suite: RpSuite) {
     recorder.add(async () => {
-      suiteObj = startTestItem(suite.title, TEST_ITEM_TYPES.TEST);
-      debug(`${suiteObj?.tempId}: The suiteId '${suite.title}' is started.`);
-      if (suiteObj) suite.tempId = suiteObj.tempId;
-      suiteStatus = STATUSES.PASSED;
+      this.suiteObj = this.startTestItem(suite.title, TEST_ITEM_TYPES.TEST);
+      debug(`${this.suiteObj?.tempId}: The suiteId '${suite.title}' is started.`);
+      if (this.suiteObj) suite.tempId = this.suiteObj.tempId;
+      this.suiteStatus = STATUSES.PASSED;
     });
-  });
+  }
 
-  event.dispatcher.on(event.test.before, (test: RpTest) => {
+  onTestBegin(test: RpTest) {
     recorder.add(async () => {
       if ((test._retries || 0) > 0) {
         if ((test._currentRetry || 0) > 0) {
           test.retriedTitle = `${test.title} [⟳${test._currentRetry}]`;
         }
       }
-      currentMetaSteps = [];
-      stepObj = null;
-      testObj = startTestItem(
+      this.currentMetaSteps = [];
+      this.stepObj = null;
+      this.testObj = this.startTestItem(
         test.retriedTitle || test.title,
         TEST_ITEM_TYPES.STEP,
-        suiteObj?.tempId,
+        this.suiteObj?.tempId,
         true,
       );
-      if (testObj) test.tempId = testObj.tempId;
-      failedStep = null;
-      debug(`${testObj?.tempId}: The testId '${test.title}' is started.`);
+      if (this.testObj) test.tempId = this.testObj.tempId;
+      this.failedStep = null;
+      debug(`${this.testObj?.tempId}: The testId '${test.title}' is started.`);
     });
-  });
+  }
 
-  event.dispatcher.on(event.step.before, (step: RpStep) => {
+  onStepBegin(step: RpStep) {
     recorder.add(async () => {
-      const parent = await startMetaSteps(step);
-      stepObj = startTestItem(step.toString().slice(0, 300), TEST_ITEM_TYPES.STEP, parent.tempId);
-      if (stepObj) step.tempId = stepObj.tempId;
+      const parent = await this.startMetaSteps(step);
+      this.stepObj = this.startTestItem(
+        step.toString().slice(0, 300),
+        TEST_ITEM_TYPES.STEP,
+        parent.tempId,
+      );
+      if (this.stepObj) step.tempId = this.stepObj.tempId;
     });
-  });
+  }
 
-  event.dispatcher.on(event.step.after, (step: RpStep) => {
-    recorder.add(() => finishStep(step));
-  });
+  onStepEnd(step: RpStep) {
+    recorder.add(() => this.finishStep(step));
+  }
 
-  event.dispatcher.on(event.step.failed, (step: RpStep) => {
-    for (const metaStep of currentMetaSteps) {
-      if (metaStep) metaStep.status = 'failed';
+  onStepFailed(step: RpStep) {
+    for (const metaStep of this.currentMetaSteps) {
+      if (metaStep) metaStep.status = STATUSES.FAILED;
     }
-    if (step && step.tempId) failedStep = step;
-  });
+    if (step && step.tempId) this.failedStep = step;
+  }
 
-  event.dispatcher.on(event.step.passed, (_step: RpStep, _err: Error) => {
-    for (const metaStep of currentMetaSteps) {
-      metaStep.status = 'passed';
+  onStepPassed() {
+    for (const metaStep of this.currentMetaSteps) {
+      metaStep.status = STATUSES.PASSED;
     }
-    failedStep = null;
-  });
+    this.failedStep = null;
+  }
 
-  event.dispatcher.on(event.test.failed, async (test: RpTest, err: Error) => {
-    launchStatus = STATUSES.FAILED;
-    suiteStatus = STATUSES.FAILED;
+  async onTestFailed(test: RpTest, err: CodeceptError) {
+    this.launchStatus = STATUSES.FAILED;
+    this.suiteStatus = STATUSES.FAILED;
+    // Next test resets it.
+    const { failedStep } = this;
+    const message = errorMessage(err);
 
     let retriedTempId: string | undefined;
     if (
-      test.ctx
-      && test.ctx.test
-      && test.ctx.test.retriedTitle
-      && (test.ctx.test._currentRetry || 0) > 0
+      test.ctx &&
+      test.ctx.test &&
+      test.ctx.test.retriedTitle &&
+      (test.ctx.test._currentRetry || 0) > 0
     ) {
       debug('Retried run of test');
       retriedTempId = test.ctx.test.tempId;
     }
 
     if (failedStep && failedStep.tempId) {
-      const step = failedStep;
-
       debug('Attaching screenshot & error to failed step');
 
-      const screenshot = await attachScreenshot();
+      const screenshot = await this.attachScreenshot();
 
-      await rpClient.sendLog(
-        step.tempId as string,
+      await this.rpClient.sendLog(
+        failedStep.tempId,
         {
           level: PREDEFINED_LOG_LEVELS.ERROR,
-          message: `${err.stack}`,
-          time: step.startTime,
+          message,
+          time: failedStep.startTime,
         },
         screenshot,
       ).promise;
@@ -194,106 +235,117 @@ function plugin(config: PluginConfig) {
     debug(`${testTempId}: Test '${test.title}' failed.`);
 
     if (!failedStep) {
-      await rpClient.sendLog(testTempId, {
+      await this.rpClient.sendLog(testTempId, {
         level: PREDEFINED_LOG_LEVELS.ERROR,
-        message: `${err.stack}`,
+        message,
       }).promise;
     }
 
-    rpClient.finishTestItem(testTempId, {
-      endTime: test.endTime || rpClient.helpers.now(),
+    this.rpClient.finishTestItem(testTempId, {
+      endTime: test.endTime || this.rpClient.helpers.now(),
       status: STATUSES.FAILED,
-      message: `${err.stack}`,
+      message,
     } as FinishTestItemOptions);
-  });
+  }
 
-  event.dispatcher.on(event.test.passed, (test: RpTest, _err: Error) => {
+  onTestPassed(test: RpTest) {
     debug(`${test.tempId}: Test '${test.title}' passed.`);
-    rpClient.finishTestItem(test.tempId as string, {
-      endTime: test.endTime || rpClient.helpers.now(),
+    this.rpClient.finishTestItem(test.tempId as string, {
+      endTime: test.endTime || this.rpClient.helpers.now(),
       status: STATUSES.PASSED,
     });
-  });
+  }
 
-  event.dispatcher.on(event.test.after, (_test: RpTest) => {
+  onTestEnd() {
     recorder.add(async () => {
-      debug(`closing ${currentMetaSteps.length} metasteps for failed test`);
-      if (failedStep) await finishStep(failedStep);
-      await Promise.all(currentMetaSteps.reverse().map((m) => finishStep(m)));
-      stepObj = null;
-      testObj = null;
+      debug(`closing ${this.currentMetaSteps.length} metasteps for failed test`);
+      if (this.failedStep) await this.finishStep(this.failedStep);
+      await Promise.all(this.currentMetaSteps.reverse().map((m) => this.finishStep(m)));
+      this.stepObj = null;
+      this.testObj = null;
     });
-  });
+  }
 
-  event.dispatcher.on(event.suite.after, (suite: RpSuite) => {
+  onSuiteEnd(suite: RpSuite) {
     recorder.add(async () => {
-      debug(`${suite.tempId}: Suite '${suite.title}' finished ${suiteStatus}.`);
-      return rpClient.finishTestItem(suite.tempId as string, {
-        endTime: suite.endTime || rpClient.helpers.now(),
-        status: rpStatus(suiteStatus),
+      debug(`${suite.tempId}: Suite '${suite.title}' finished ${this.suiteStatus}.`);
+      return this.rpClient.finishTestItem(suite.tempId as string, {
+        endTime: suite.endTime || this.rpClient.helpers.now(),
+        status: rpStatus(this.suiteStatus),
       });
     });
-  });
+  }
 
-  function startTestItem(
+  async onEnd() {
+    debug('Finishing launch...');
+    if (this.suiteObj) {
+      this.rpClient.finishTestItem(this.suiteObj.tempId, {
+        status: this.suiteStatus,
+      }).promise;
+    }
+    if (!this.config.launchId) await this.finishLaunch();
+  }
+
+  private async connect(): Promise<string | undefined> {
+    this.launchObj = this.startLaunch();
+    try {
+      const launch = await this.launchObj.promise;
+      return launch.id;
+    } catch (err) {
+      output.error("Can't connect to ReportPortal, exiting...");
+      output.error(errorMessage(err));
+      process.exit(1);
+    }
+  }
+
+  private startTestItem(
     testTitle: string,
     method: TEST_ITEM_TYPES,
     parentId: string | null | undefined = null,
     stats: boolean | null = null,
-  ): ClientResponse<StartTestItemResponse> | undefined {
+  ): ClientResponse<StartTestItemResponse> | null {
     try {
-      const hasStats = stats || (method !== TEST_ITEM_TYPES.STEP);
-      return rpClient.startTestItem(
+      const hasStats = stats || method !== TEST_ITEM_TYPES.STEP;
+      return this.rpClient.startTestItem(
         { name: testTitle, type: method, hasStats },
-        launchObj?.tempId as string,
+        this.launchObj?.tempId as string,
         parentId as string,
       );
     } catch (error) {
-      output.error(error as any);
-      return undefined;
+      output.error(errorMessage(error));
+      return null;
     }
   }
 
-  event.dispatcher.on(event.all.result, async () => {
-    debug('Finishing launch...');
-    if (suiteObj) {
-      rpClient.finishTestItem(suiteObj.tempId, {
-        status: suiteStatus,
-      }).promise;
-    }
-    if (!process.env.RP_LAUNCH_ID) await finishLaunch();
-  });
-
-  function startLaunch(suiteTitle?: string): ClientResponse<StartLaunchResponse | StartLaunchOptions> {
-    rpClient = new RPClient({
-      apiKey: resolved.apiKey,
-      endpoint: resolved.endpoint as string,
-      project: resolved.project as string,
-      launch: resolved.launch,
-      debug: resolved.debug,
-      restClientConfig: resolved.restClientConfig,
+  private startLaunch(
+    suiteTitle?: string,
+  ): ClientResponse<StartLaunchResponse | StartLaunchOptions> {
+    this.rpClient = new RPClient({
+      apiKey: this.config.apiKey,
+      endpoint: this.config.endpoint as string,
+      project: this.config.project as string,
+      launch: this.config.launch,
+      debug: this.config.debug,
+      restClientConfig: this.config.restClientConfig,
     });
 
     const options: StartLaunchOptions = {
-      name: resolved.launch || suiteTitle,
-      description: resolved.description,
-      attributes: resolved.attributes,
-      rerun: resolved.rerun,
-      rerunOf: resolved.rerunOf,
-      mode: resolved.mode,
+      id: this.config.launchId,
+      name: this.config.launch || suiteTitle,
+      description: this.config.description,
+      attributes: this.config.attributes,
+      rerun: this.config.rerun,
+      rerunOf: this.config.rerunOf,
+      mode: this.config.mode,
     };
 
-    if (process.env.RP_LAUNCH_ID) {
-      options.id = process.env.RP_LAUNCH_ID;
-    }
-
-    return rpClient.startLaunch(options);
+    return this.rpClient.startLaunch(options);
   }
 
-  async function attachScreenshot(): Promise<Attachment | undefined> {
+  private async attachScreenshot(): Promise<Attachment | undefined> {
     if (!helper) return undefined;
 
-    const fileName = `${rpClient.helpers.now()}.png`;
+    const fileName = `${this.rpClient.helpers.now()}.png`;
     try {
       await helper.saveScreenshot(fileName);
     } catch (err) {
@@ -311,16 +363,16 @@ function plugin(config: PluginConfig) {
     };
   }
 
-  async function finishLaunch(): Promise<void> {
+  private async finishLaunch(): Promise<void> {
     try {
-      debug(`${launchObj?.tempId} Finished launch: ${launchStatus}`);
-      const launch = rpClient.finishLaunch(launchObj?.tempId as string, {
-        status: launchStatus,
+      debug(`${this.launchObj?.tempId} Finished launch: ${this.launchStatus}`);
+      const launch = this.rpClient.finishLaunch(this.launchObj?.tempId as string, {
+        status: this.launchStatus,
       });
 
       const response = await launch.promise;
 
-      (output as any).print(` 📋 Report #${response.number} saved ➡`, response.link);
+      output.print(`Report #${response.number} saved:`, response.link);
       event.emit('reportportal.result', response);
     } catch (error) {
       console.log(error);
@@ -328,43 +380,50 @@ function plugin(config: PluginConfig) {
     }
   }
 
-  async function startMetaSteps(step: RpStep): Promise<RpStep | ClientResponse<StartTestItemResponse>> {
+  private async startMetaSteps(
+    step: RpStep,
+  ): Promise<RpStep | ClientResponse<StartTestItemResponse>> {
     let metaStepObj: any = {};
     const metaSteps = metaStepsToArray(step.metaStep as RpStep | null | undefined);
 
-    for (let j = currentMetaSteps.length - 1; j >= metaSteps.length; j--) {
-      await finishStep(currentMetaSteps[j]);
+    for (let j = this.currentMetaSteps.length - 1; j >= metaSteps.length; j--) {
+      await this.finishStep(this.currentMetaSteps[j]);
     }
 
     for (const i in metaSteps) {
       const metaStep = metaSteps[i];
-      if (isEqualMetaStep(metaStep, currentMetaSteps[i])) {
-        metaStep.tempId = currentMetaSteps[i].tempId;
+      if (isEqualMetaStep(metaStep, this.currentMetaSteps[i])) {
+        metaStep.tempId = this.currentMetaSteps[i].tempId;
         continue;
       }
-      for (let j = currentMetaSteps.length - 1; j >= Number(i); j--) {
-        await finishStep(currentMetaSteps[j]);
-        delete currentMetaSteps[j];
+      for (let j = this.currentMetaSteps.length - 1; j >= Number(i); j--) {
+        await this.finishStep(this.currentMetaSteps[j]);
+        delete this.currentMetaSteps[j];
       }
 
-      metaStepObj = currentMetaSteps[Number(i) - 1] || metaStepObj;
+      metaStepObj = this.currentMetaSteps[Number(i) - 1] || metaStepObj;
 
       const isNested = !!metaStepObj.tempId;
-      metaStepObj = startTestItem(
+      metaStepObj = this.startTestItem(
         metaStep.toString(),
         TEST_ITEM_TYPES.STEP,
-        metaStepObj.tempId || (testObj && testObj.tempId),
+        metaStepObj.tempId || (this.testObj && this.testObj.tempId),
         false,
       );
       metaStep.tempId = metaStepObj?.tempId;
-      debug(`${metaStep.tempId}: The stepId '${metaStep.toString()}' is started. Nested: ${isNested}`);
+      debug(
+        `${metaStep.tempId}: The stepId '${metaStep.toString()}' is started. Nested: ${isNested}`,
+      );
     }
 
-    currentMetaSteps = deepClone(metaSteps);
-    return currentMetaSteps[currentMetaSteps.length - 1] || (testObj as ClientResponse<StartTestItemResponse>);
+    this.currentMetaSteps = deepClone(metaSteps);
+    return (
+      this.currentMetaSteps[this.currentMetaSteps.length - 1] ||
+      (this.testObj as ClientResponse<StartTestItemResponse>)
+    );
   }
 
-  function finishStep(step: RpStep | undefined | null): ClientResponse | undefined {
+  private finishStep(step: RpStep | undefined | null): ClientResponse | undefined {
     if (!step) return undefined;
     if (!step.tempId) {
       debug(`WARNING: '${step.toString()}' step can't be closed, it has no tempId`);
@@ -372,15 +431,13 @@ function plugin(config: PluginConfig) {
     }
     debug(`Finishing '${step.toString()}' step`);
 
-    return rpClient.finishTestItem(step.tempId, {
-      endTime: rpClient.helpers.now(),
+    return this.rpClient.finishTestItem(step.tempId, {
+      endTime: this.rpClient.helpers.now(),
       status: rpStatus(step.status),
     });
   }
-
-  return {
-    addLog: logCurrent,
-  };
 }
 
-export = plugin;
+export = function plugin(config: PluginConfig): ReportPortalPlugin {
+  return new ReportPortalPlugin(config);
+};

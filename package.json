@@ -41,7 +41,8 @@
     "clean": "rimraf ./build",
     "test": "jest",
     "lint": "eslint \"src/**/*.{ts,js}\" \"__tests__/**/*.{ts,js}\"",
-    "format": "prettier --write \"**/*.{ts,js,json,md}\""
+    "format": "prettier --write \"**/*.{ts,js,json,md}\"",
+    "format:check": "prettier --check \"**/*.{ts,js,json,md}\""
   },
   "jest": {
     "preset": "ts-jest",
