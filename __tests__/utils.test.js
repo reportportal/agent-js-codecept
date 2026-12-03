@@ -14,7 +14,29 @@ const {
   metaStepsToArray,
   isEqualMetaStep,
   rpStatus,
+  errorMessage,
 } = require('../src/utils');
+
+describe('errorMessage', () => {
+  test('uses the stack of a regular error', () => {
+    const err = new Error('boom');
+    expect(errorMessage(err)).toBe(err.stack);
+  });
+
+  test('falls back to cliMessage() for CodeceptJS assertion errors', () => {
+    const AssertionFailedError = require('codeceptjs/lib/assert/error');
+    const err = new AssertionFailedError(
+      { jar: 'web page', needle: 'missing', actual: 'text' },
+      'expected {{jar}} to include {{needle}}',
+    );
+    expect(err.stack).toBeUndefined();
+    expect(errorMessage(err)).toBe('expected web page to include missing');
+  });
+
+  test('stringifies anything else', () => {
+    expect(errorMessage({ toString: () => 'custom' })).toBe('custom');
+  });
+});
 
 function makeMetaStep(overrides) {
   return {

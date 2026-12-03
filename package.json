@@ -33,7 +33,7 @@
     "lodash.clonedeep": "^4.5.0"
   },
   "peerDependencies": {
-    "codeceptjs": ">=3.0.0 <4"
+    "codeceptjs": ">=3.6.0 <4"
   },
   "scripts": {
     "build": "npm run clean && tsc",
@@ -41,7 +41,8 @@
     "clean": "rimraf ./build",
     "test": "jest",
     "lint": "eslint \"src/**/*.{ts,js}\" \"__tests__/**/*.{ts,js}\"",
-    "format": "prettier --write \"**/*.{ts,js,json,md}\""
+    "format": "prettier --write \"**/*.{ts,js,json,md}\"",
+    "format:check": "prettier --check \"**/*.{ts,js,json,md}\""
   },
   "jest": {
     "preset": "ts-jest",

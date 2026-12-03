@@ -21,6 +21,7 @@ function makeCodeceptStub() {
           },
         },
         all: { before: 'event.all.before', result: 'event.all.result' },
+        workers: { before: 'event.workers.before', result: 'event.workers.result' },
         suite: { before: 'event.suite.before', after: 'event.suite.after' },
         test: {
           before: 'event.test.before',
@@ -37,7 +38,10 @@ function makeCodeceptStub() {
       },
       recorder: { add: (fn) => (typeof fn === 'function' ? fn() : undefined) },
       output: {
-        log: () => {}, debug: () => {}, error: () => {}, print: () => {},
+        log: () => {},
+        debug: () => {},
+        error: () => {},
+        print: () => {},
       },
       container: { helpers: () => ({}) },
     },

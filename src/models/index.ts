@@ -1,7 +1,16 @@
 /// <reference types="codeceptjs" />
 import type { ReportPortalConfig } from '@reportportal/client-javascript/models';
 
-// Omit drops Mocha's private `_retries`/`_currentRetry`, which the agent reads at runtime.
+// print is untyped upstream.
+export type CodeceptOutput = typeof CodeceptJS.output & {
+  print: (...messages: unknown[]) => void;
+};
+
+export interface ScreenshotHelper {
+  saveScreenshot(fileName: string): Promise<void>;
+}
+
+// Omit to retype ctx.
 export interface RpTest extends Omit<CodeceptJS.Test, 'ctx'> {
   tempId?: string;
   retriedTitle?: string;
@@ -23,6 +32,11 @@ export interface RpStep extends CodeceptJS.Step {
   endTime?: number;
 }
 
+// Assertion errors lack stack.
+export interface CodeceptError extends Error {
+  cliMessage?: () => string;
+}
+
 type ClientOptions = Pick<
   ReportPortalConfig,
   | 'apiKey'
@@ -36,11 +50,12 @@ type ClientOptions = Pick<
   | 'restClientConfig'
 >;
 
-// Partial: apiKey, endpoint and project may come from RP_* env vars instead.
+// Required keys may come from env.
 export interface PluginConfig extends Partial<ClientOptions> {
+  launchId?: string;
   rerun?: boolean;
   rerunOf?: string;
 }
 
-export type ResolvedConfig = PluginConfig &
+export type FullConfig = PluginConfig &
   Required<Pick<PluginConfig, 'launch' | 'description' | 'attributes' | 'mode' | 'debug'>>;

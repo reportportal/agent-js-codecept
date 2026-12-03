@@ -1,5 +1,3 @@
-# 1.0.0
-
 ### Added
 * `apiKey` option — primary authentication key (replaces the deprecated `token`).
 * `restClientConfig` option — opaque passthrough to the ReportPortal HTTP
@@ -7,6 +5,10 @@
 * Environment-variable fallbacks: `RP_API_KEY`, `RP_ENDPOINT`, `RP_PROJECT`,
   `RP_LAUNCH`. Resolution precedence is: explicit config → env var → default.
   An empty string is treated as unset.
+* `run-workers` reports all workers into one launch, started and finished by the
+  main process. Use `--suites` to keep each suite in one worker.
+* `launchId` option (`RP_LAUNCH_ID` env var) — report into an existing launch,
+  which the agent does not finish.
 
 ### Changed
 * Bumped `@reportportal/client-javascript` to `~5.6.0`.
@@ -14,8 +16,11 @@
 * `debug` and `lodash.clonedeep` are now declared under `dependencies`
   (previously resolved via transitive hoisting).
 * The default configuration object is no longer mutated across invocations.
+* Suites are finished without a status; ReportPortal calculates it from their
+  children.
 
 ### Breaking changes
+* Requires CodeceptJS `>=3.6.0` (`peerDependencies`).
 * Old option names are no longer supported:
   * `token` → use `apiKey`
   * `projectName` → use `project`
