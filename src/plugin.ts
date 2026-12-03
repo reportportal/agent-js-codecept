@@ -70,8 +70,6 @@ class ReportPortalPlugin extends BaseReporter {
 
   private failedStep: RpStep | null = null;
 
-  private suiteStatus = STATUSES.PASSED;
-
   private launchStatus = STATUSES.PASSED;
 
   private currentMetaSteps: RpStep[] = [];
@@ -140,7 +138,6 @@ class ReportPortalPlugin extends BaseReporter {
       this.suiteObj = this.startTestItem(suite.title, TEST_ITEM_TYPES.TEST);
       debug(`${this.suiteObj?.tempId}: The suiteId '${suite.title}' is started.`);
       if (this.suiteObj) suite.tempId = this.suiteObj.tempId;
-      this.suiteStatus = STATUSES.PASSED;
     });
   }
 
@@ -197,7 +194,6 @@ class ReportPortalPlugin extends BaseReporter {
 
   async onTestFailed(test: RpTest, err: CodeceptError) {
     this.launchStatus = STATUSES.FAILED;
-    this.suiteStatus = STATUSES.FAILED;
     // Next test resets it.
     const { failedStep } = this;
     const message = errorMessage(err);
@@ -268,21 +264,16 @@ class ReportPortalPlugin extends BaseReporter {
 
   onSuiteEnd(suite: RpSuite) {
     recorder.add(async () => {
-      debug(`${suite.tempId}: Suite '${suite.title}' finished ${this.suiteStatus}.`);
+      debug(`${suite.tempId}: Suite '${suite.title}' finished.`);
+      // No status: ReportPortal derives it from the children.
       return this.rpClient.finishTestItem(suite.tempId as string, {
         endTime: suite.endTime || this.rpClient.helpers.now(),
-        status: rpStatus(this.suiteStatus),
       });
     });
   }
 
   async onEnd() {
     debug('Finishing launch...');
-    if (this.suiteObj) {
-      this.rpClient.finishTestItem(this.suiteObj.tempId, {
-        status: this.suiteStatus,
-      }).promise;
-    }
     if (!this.config.launchId) await this.finishLaunch();
   }
 

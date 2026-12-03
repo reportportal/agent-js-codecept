@@ -21,7 +21,7 @@ When enabled this plugin sends information on test runs to ReportPortal server:
 npm i @reportportal/agent-js-codecept --save
 ```
 
-**Requires Node.js `>=16`.**
+**Requires Node.js `>=16` and CodeceptJS `>=3.6.0`.**
 
 ## Configuration
 
@@ -98,6 +98,23 @@ next level.
 This lets CI/CD supply values the committed `codecept.conf.js` leaves out (for
 example a per-pipeline API key) without editing the file.
 
+### Parallel runs
+
+With `run-workers`, the agent starts one launch in the main process, reports all
+workers into it and finishes it once every worker is done.
+
+Split the tests by suite, so that each `Feature` runs in a single worker and is
+reported as a single suite:
+
+```sh
+npx codeceptjs run-workers 2 --suites
+```
+
+`--suites` works in every supported CodeceptJS version; newer versions also accept
+`--by suite`. With the default split by test (and with `--by pool`), the tests of
+one `Feature` can run in different workers, and each worker reports its own copy
+of that suite.
+
 ## Public API
 
 ### Add Log Message
@@ -144,10 +161,6 @@ event.dispatcher.on('reportportal.result', (result) => {
   console.log('Report was published at', result.link);
 });
 ```
-
-## Todo
-
-- [ ] Support `run-workers` command to aggregate all tests under one launch.
 
 ## Debugging Plugin
 

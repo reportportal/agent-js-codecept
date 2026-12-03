@@ -525,5 +525,61 @@ describe('config resolution', () => {
       expect(process.env.RP_LAUNCH_ID).toBeUndefined();
       expect(clientCalls(ctx)[0].finishLaunch).toHaveBeenCalledTimes(1);
     });
+
+    test('main exits and shares no launch id when it cannot connect', async () => {
+      const exit = jest.spyOn(process, 'exit').mockImplementation(() => undefined);
+      try {
+        const ctx = await registerAndStart(config, { fireBefore: false });
+        ctx.RPClient.mockImplementation((options) => ({
+          ...makeRpClientImpl()(options),
+          startLaunch: jest.fn(() => ({
+            tempId: 'launch-tmp',
+            promise: Promise.reject(new Error('ECONNREFUSED')),
+          })),
+        }));
+
+        await fire(ctx, ctx.codeceptjs.event.workers.before);
+
+        expect(exit).toHaveBeenCalledWith(1);
+        expect(process.env.RP_LAUNCH_ID).toBeUndefined();
+      } finally {
+        exit.mockRestore();
+      }
+    });
+
+    test('events missing in the running CodeceptJS version are not subscribed to', () => {
+      jest.resetModules();
+      const ctx = makeCodeceptStub();
+      delete ctx.codeceptjs.event.workers.result;
+      global.codeceptjs = ctx.codeceptjs;
+      require('@reportportal/client-javascript').mockImplementation(makeRpClientImpl());
+
+      require('../src')(config);
+
+      expect(ctx.handlers.has(undefined)).toBe(false);
+      expect(ctx.handlers.get(ctx.codeceptjs.event.workers.before)).toHaveLength(1);
+    });
+  });
+
+  describe('suite finish', () => {
+    test('suites are finished once, without a status', async () => {
+      const ctx = await registerAndStart({
+        apiKey: 'k',
+        endpoint: 'https://rp/api/v1',
+        project: 'proj',
+      });
+      const { event } = ctx.codeceptjs;
+      const on = (name, ...args) => ctx.handlers.get(name)[0](...args);
+      const client = ctx.RPClient.mock.results[0].value;
+      const suite = { title: 'Suite' };
+
+      on(event.suite.before, suite);
+      on(event.suite.after, suite);
+      await on(event.all.result);
+
+      const suiteFinishes = client.finishTestItem.mock.calls.filter(([id]) => id === suite.tempId);
+      expect(suiteFinishes).toHaveLength(1);
+      expect(suiteFinishes[0][1]).not.toHaveProperty('status');
+    });
   });
 });

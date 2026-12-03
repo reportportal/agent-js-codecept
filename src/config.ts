@@ -21,7 +21,8 @@ function pick(explicit: string | undefined, envVar: string): string | undefined 
 
 // Workers inherit env.
 export function shareLaunchId(launchId: string | undefined): void {
-  process.env[ENV_FALLBACKS.launchId] = launchId;
+  // process.env stores undefined as the string "undefined".
+  if (launchId) process.env[ENV_FALLBACKS.launchId] = launchId;
 }
 
 export function resolveConfig(config: PluginConfig = {}): FullConfig {
