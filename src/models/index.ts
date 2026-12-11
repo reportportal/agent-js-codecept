@@ -1,5 +1,20 @@
 /// <reference types="codeceptjs" />
-import type { ReportPortalConfig } from '@reportportal/client-javascript/models';
+import type { Attribute, ReportPortalConfig } from '@reportportal/client-javascript/models';
+
+export interface AddAttributesPayload {
+  attributes: Attribute[];
+  suite?: string;
+}
+
+export interface SetDescriptionPayload {
+  text: string;
+  suite?: string;
+}
+
+export interface FinishOverrides {
+  attributes: Attribute[];
+  description?: string;
+}
 
 // print is untyped upstream.
 export type CodeceptOutput = typeof CodeceptJS.output & {
