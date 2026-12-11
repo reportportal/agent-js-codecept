@@ -148,6 +148,39 @@ reportPortal.addLog(
 
 See [`sendLog` method of ReportPortal JavaScript Client](https://github.com/reportportal/client-javascript#sendlog) for more oprtions.
 
+### ReportingApi
+
+Attach attributes and a description to the current test from inside the test body:
+
+```js
+const { ReportingApi } = require('@reportportal/agent-js-codecept');
+
+Scenario('user logs in', async ({ I }) => {
+  ReportingApi.addAttributes([{ key: 'smoke', value: 'true' }]);
+  ReportingApi.setDescription('Covers the happy-path login flow.');
+  // ... test steps
+});
+```
+
+Pass a suite name as the second argument to apply the data to that suite instead of the current test:
+
+```js
+ReportingApi.addAttributes([{ key: 'team', value: 'checkout' }], 'Checkout suite');
+ReportingApi.setDescription('All checkout flows.', 'Checkout suite');
+```
+
+Multiple `addAttributes` calls on the same item append; multiple `setDescription` calls — the last one wins.
+
+> **Importing from a helper file.** Requiring `@reportportal/agent-js-codecept` from the package root loads the CodeceptJS plugin module, which reads `codeceptjs` globals at load time. If you need `ReportingApi` from a file that runs **before** CodeceptJS boots (for example a top-level test helper), use the subpath entry that does not pull in the plugin:
+>
+> ```js
+> const { ReportingApi } = require('@reportportal/agent-js-codecept/reportingApi');
+> ```
+>
+> Inside a test body (where CodeceptJS globals already exist) either import works.
+
+Supported methods in this release: `addAttributes`, `setDescription`.
+
 ### Get Report URL
 
 Once report is posted a special `reportportal.result` event is created.
