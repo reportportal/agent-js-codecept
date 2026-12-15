@@ -7,5 +7,3 @@ export const ReportingApi = {
   setDescription: (text: string, suite?: string): void =>
     PublicReportingAPI.setDescription(text, suite),
 };
-
-export type ReportingApiType = typeof ReportingApi;

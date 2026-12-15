@@ -10,15 +10,6 @@
 const { EVENTS } = require('@reportportal/client-javascript/constants');
 
 jest.mock('@reportportal/client-javascript', () => jest.fn());
-jest.mock('@reportportal/client-javascript/publicReportingAPI', () => ({
-  addAttributes: jest.fn(),
-  setDescription: jest.fn(),
-  addLog: jest.fn(),
-  addLaunchLog: jest.fn(),
-  setTestCaseId: jest.fn(),
-  setLaunchStatus: jest.fn(),
-  setStatus: jest.fn(),
-}));
 
 function makeCodeceptStub() {
   const handlers = new Map();
@@ -120,13 +111,15 @@ describe('ReportingApi exported surface', () => {
   test('forwards calls to PublicReportingAPI with the same args', () => {
     const { mod } = loadFromSrc();
     const PublicReportingAPI = require('@reportportal/client-javascript/publicReportingAPI');
-    PublicReportingAPI.addAttributes.mockClear();
-    PublicReportingAPI.setDescription.mockClear();
+    const addSpy = jest.spyOn(PublicReportingAPI, 'addAttributes');
+    const descSpy = jest.spyOn(PublicReportingAPI, 'setDescription');
     const attrs = [{ key: 'env', value: 'ci' }];
     mod.ReportingApi.addAttributes(attrs, 'Suite A');
     mod.ReportingApi.setDescription('desc', 'Suite A');
-    expect(PublicReportingAPI.addAttributes).toHaveBeenCalledWith(attrs, 'Suite A');
-    expect(PublicReportingAPI.setDescription).toHaveBeenCalledWith('desc', 'Suite A');
+    expect(addSpy).toHaveBeenCalledWith(attrs, 'Suite A');
+    expect(descSpy).toHaveBeenCalledWith('desc', 'Suite A');
+    addSpy.mockRestore();
+    descSpy.mockRestore();
   });
 });
 
@@ -137,14 +130,18 @@ describe('plugin listener registration on process', () => {
     cleanupProcessListeners();
   });
 
-  test('constructor adds one listener for each rp:* event', () => {
+  test('constructor does not attach process listeners; onBegin attaches one per rp:* event', async () => {
     cleanupProcessListeners();
     const before = {
       add: process.listenerCount(EVENTS.ADD_ATTRIBUTES),
       set: process.listenerCount(EVENTS.SET_DESCRIPTION),
     };
-    const { mod } = loadFromSrc();
+    const { mod, handlers } = loadFromSrc();
     mod(validConfig);
+    expect(process.listenerCount(EVENTS.ADD_ATTRIBUTES)).toBe(before.add);
+    expect(process.listenerCount(EVENTS.SET_DESCRIPTION)).toBe(before.set);
+
+    await fire({ handlers }, 'event.all.before');
     expect(process.listenerCount(EVENTS.ADD_ATTRIBUTES)).toBe(before.add + 1);
     expect(process.listenerCount(EVENTS.SET_DESCRIPTION)).toBe(before.set + 1);
   });
@@ -153,12 +150,12 @@ describe('plugin listener registration on process', () => {
     cleanupProcessListeners();
     const { mod, handlers } = loadFromSrc();
     mod(validConfig);
-    const addAfterConstruct = process.listenerCount(EVENTS.ADD_ATTRIBUTES);
-    const setAfterConstruct = process.listenerCount(EVENTS.SET_DESCRIPTION);
     await fire({ handlers }, 'event.all.before');
+    const addAfterBegin = process.listenerCount(EVENTS.ADD_ATTRIBUTES);
+    const setAfterBegin = process.listenerCount(EVENTS.SET_DESCRIPTION);
     await fire({ handlers }, 'event.all.before');
-    expect(process.listenerCount(EVENTS.ADD_ATTRIBUTES)).toBe(addAfterConstruct);
-    expect(process.listenerCount(EVENTS.SET_DESCRIPTION)).toBe(setAfterConstruct);
+    expect(process.listenerCount(EVENTS.ADD_ATTRIBUTES)).toBe(addAfterBegin);
+    expect(process.listenerCount(EVENTS.SET_DESCRIPTION)).toBe(setAfterBegin);
   });
 
   test('onEnd removes the rp:* listeners', async () => {
@@ -175,21 +172,29 @@ describe('plugin listener registration on process', () => {
     expect(process.listenerCount(EVENTS.SET_DESCRIPTION)).toBe(baseline.set);
   });
 
-  test('onWorkersEnd removes listeners even when launchId skips finishLaunch', async () => {
-    cleanupProcessListeners();
-    const baseline = {
-      add: process.listenerCount(EVENTS.ADD_ATTRIBUTES),
-      set: process.listenerCount(EVENTS.SET_DESCRIPTION),
-    };
-    const { mod, handlers } = loadFromSrc();
-    mod({ ...validConfig, launchId: 'preset-id' });
-    await fire({ handlers }, 'event.workers.result', { hasFailed: false });
-    expect(process.listenerCount(EVENTS.ADD_ATTRIBUTES)).toBe(baseline.add);
-    expect(process.listenerCount(EVENTS.SET_DESCRIPTION)).toBe(baseline.set);
+  test('onEnd clears leftover metadata so pool-mode reuse does not leak it', async () => {
+    const impl = makeRpClientImpl();
+    const { mod, handlers } = loadFromSrc(impl);
+    mod(validConfig);
+    const rp = impl();
+
+    await fire({ handlers }, 'event.all.before');
+    mod.ReportingApi.addAttributes([{ key: 'stale', value: '1' }], 'Checkout');
+    mod.ReportingApi.setDescription('stale desc', 'Checkout');
+    await fire({ handlers }, 'event.all.result');
+
+    await fire({ handlers }, 'event.all.before');
+    const suite = { title: 'Checkout', tempId: undefined };
+    await fire({ handlers }, 'event.suite.before', suite);
+    rp.finishTestItem.mockClear();
+    await fire({ handlers }, 'event.suite.after', suite);
+    const [, suitePayload] = rp.finishTestItem.mock.calls[0];
+    expect(suitePayload.attributes).toBeUndefined();
+    expect(suitePayload.description).toBeUndefined();
   });
 });
 
-describe('plugin buffers overrides keyed by tempId and merges into finishTestItem', () => {
+describe('plugin buffers metadata keyed by tempId and merges into finishTestItem', () => {
   afterEach(() => {
     delete global.codeceptjs;
     jest.resetModules();
@@ -205,8 +210,8 @@ describe('plugin buffers overrides keyed by tempId and merges into finishTestIte
     await fire({ handlers }, 'event.suite.before', { title: 'S', tempId: undefined });
     const test = { title: 'T1', tempId: undefined };
     await fire({ handlers }, 'event.test.before', test);
-    process.emit(EVENTS.ADD_ATTRIBUTES, { attributes: [{ key: 'a', value: '1' }] });
-    process.emit(EVENTS.ADD_ATTRIBUTES, { attributes: [{ key: 'b', value: '2' }] });
+    mod.ReportingApi.addAttributes([{ key: 'a', value: '1' }]);
+    mod.ReportingApi.addAttributes([{ key: 'b', value: '2' }]);
     rp.finishTestItem.mockClear();
     await fire({ handlers }, 'event.test.passed', test);
     expect(rp.finishTestItem).toHaveBeenCalledTimes(1);
@@ -227,8 +232,8 @@ describe('plugin buffers overrides keyed by tempId and merges into finishTestIte
     await fire({ handlers }, 'event.suite.before', { title: 'S', tempId: undefined });
     const test = { title: 'T1', tempId: undefined };
     await fire({ handlers }, 'event.test.before', test);
-    process.emit(EVENTS.SET_DESCRIPTION, { text: 'first' });
-    process.emit(EVENTS.SET_DESCRIPTION, { text: 'second' });
+    mod.ReportingApi.setDescription('first');
+    mod.ReportingApi.setDescription('second');
     rp.finishTestItem.mockClear();
     await fire({ handlers }, 'event.test.passed', test);
     const [, payload] = rp.finishTestItem.mock.calls[0];
@@ -245,11 +250,8 @@ describe('plugin buffers overrides keyed by tempId and merges into finishTestIte
     await fire({ handlers }, 'event.suite.before', suite);
     const test = { title: 'T1', tempId: undefined };
     await fire({ handlers }, 'event.test.before', test);
-    process.emit(EVENTS.ADD_ATTRIBUTES, {
-      attributes: [{ key: 's', value: 'x' }],
-      suite: 'Checkout',
-    });
-    process.emit(EVENTS.SET_DESCRIPTION, { text: 'suite desc', suite: 'Checkout' });
+    mod.ReportingApi.addAttributes([{ key: 's', value: 'x' }], 'Checkout');
+    mod.ReportingApi.setDescription('suite desc', 'Checkout');
     rp.finishTestItem.mockClear();
     await fire({ handlers }, 'event.test.passed', test);
     const testCall = rp.finishTestItem.mock.calls.find((c) => c[1].status === 'passed');
@@ -281,7 +283,7 @@ describe('plugin buffers overrides keyed by tempId and merges into finishTestIte
     expect(payload.attributes).toEqual([{ key: 'ms', value: 'v' }]);
   });
 
-  test('per-test isolation: test A keeps its overrides when test B starts before A finishes', async () => {
+  test('per-test isolation: test A keeps its metadata when test B starts before A finishes', async () => {
     const impl = makeRpClientImpl();
     const { mod, handlers } = loadFromSrc(impl);
     mod(validConfig);
@@ -307,7 +309,62 @@ describe('plugin buffers overrides keyed by tempId and merges into finishTestIte
     expect(aCall[1].attributes).toEqual([{ key: 'A', value: '1' }]);
   });
 
-  test('per-instance isolation: each plugin instance keeps its own overrides map', async () => {
+  test('failed test waiting on screenshot upload keeps its metadata when next test and onEnd run concurrently', async () => {
+    let resolveUpload;
+    const uploadPromise = new Promise((resolve) => {
+      resolveUpload = resolve;
+    });
+    const impl = makeRpClientImpl();
+    const { mod, handlers } = loadFromSrc(impl);
+    mod({ ...validConfig, launchId: 'worker-launch' });
+    const rp = impl();
+    rp.sendLog.mockReturnValueOnce({ promise: uploadPromise });
+
+    await fire({ handlers }, 'event.all.before');
+    await fire({ handlers }, 'event.suite.before', { title: 'S', tempId: undefined });
+
+    const testA = { title: 'A', tempId: undefined };
+    await fire({ handlers }, 'event.test.before', testA);
+    const stepA = { toString: () => 'I.click("Submit")', tempId: undefined };
+    await fire({ handlers }, 'event.step.before', stepA);
+    mod.ReportingApi.addAttributes([{ key: 'test', value: 'A' }]);
+    mod.ReportingApi.setDescription('desc A');
+    await fire({ handlers }, 'event.step.failed', stepA);
+
+    const failPromise = fire({ handlers }, 'event.test.failed', testA, new Error('boom'));
+    await fire({ handlers }, 'event.test.after', testA);
+
+    const testB = { title: 'B', tempId: undefined };
+    await fire({ handlers }, 'event.test.before', testB);
+    mod.ReportingApi.addAttributes([{ key: 'test', value: 'B' }]);
+    mod.ReportingApi.setDescription('desc B');
+    await fire({ handlers }, 'event.test.passed', testB);
+    await fire({ handlers }, 'event.test.after', testB);
+
+    await fire({ handlers }, 'event.all.result');
+
+    resolveUpload({});
+    await failPromise;
+
+    const callA = rp.finishTestItem.mock.calls.find((c) => c[0] === testA.tempId);
+    const callB = rp.finishTestItem.mock.calls.find((c) => c[0] === testB.tempId);
+    expect(callA[1]).toEqual(
+      expect.objectContaining({
+        status: 'failed',
+        attributes: [{ key: 'test', value: 'A' }],
+        description: 'desc A',
+      }),
+    );
+    expect(callB[1]).toEqual(
+      expect.objectContaining({
+        status: 'passed',
+        attributes: [{ key: 'test', value: 'B' }],
+        description: 'desc B',
+      }),
+    );
+  });
+
+  test('per-instance isolation: each plugin instance keeps its own metadata map', async () => {
     cleanupProcessListeners();
     const impl1 = makeRpClientImpl();
     const ctx1 = loadFromSrc(impl1);

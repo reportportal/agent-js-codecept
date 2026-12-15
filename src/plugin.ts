@@ -34,7 +34,7 @@ import type {
   ScreenshotHelper,
   AddAttributesPayload,
   SetDescriptionPayload,
-  FinishOverrides,
+  ItemMetadata,
 } from './models';
 
 const debug = createDebug('codeceptjs:reportportal');
@@ -79,11 +79,9 @@ class ReportPortalPlugin extends BaseReporter {
 
   private currentMetaSteps: RpStep[] = [];
 
-  // Keyed by RP tempId so a still-finishing failed test (screenshot upload, error log)
-  // does not have its overrides stomped by the next test's `test.before`.
-  private testOverrides = new Map<string, FinishOverrides>();
+  private testMetadata = new Map<string, ItemMetadata>();
 
-  private suiteOverrides = new Map<string, FinishOverrides>();
+  private suiteMetadata = new Map<string, ItemMetadata>();
 
   constructor(config: PluginConfig) {
     const fullConfig = resolveConfig(config);
@@ -98,64 +96,6 @@ class ReportPortalPlugin extends BaseReporter {
 
     super();
     this.config = fullConfig;
-
-    process.on(EVENTS.ADD_ATTRIBUTES, this.handleAddAttributes);
-    process.on(EVENTS.SET_DESCRIPTION, this.handleSetDescription);
-  }
-
-  private readonly handleAddAttributes = (payload: AddAttributesPayload): void => {
-    try {
-      if (!payload || !Array.isArray(payload.attributes)) {
-        debug('rp:addAttributes ignored: payload.attributes is not an array');
-        return;
-      }
-      if (payload.suite) {
-        const entry = this.suiteOverrides.get(payload.suite) ?? { attributes: [] };
-        entry.attributes = entry.attributes.concat(payload.attributes);
-        this.suiteOverrides.set(payload.suite, entry);
-        return;
-      }
-      const tempId = this.testObj?.tempId;
-      if (!tempId) {
-        debug('rp:addAttributes ignored: no open test');
-        return;
-      }
-      const entry = this.testOverrides.get(tempId) ?? { attributes: [] };
-      entry.attributes = entry.attributes.concat(payload.attributes);
-      this.testOverrides.set(tempId, entry);
-    } catch (err) {
-      debug('rp:addAttributes handler error: %O', err);
-    }
-  };
-
-  private readonly handleSetDescription = (payload: SetDescriptionPayload): void => {
-    try {
-      if (!payload || typeof payload.text !== 'string') {
-        debug('rp:setDescription ignored: payload.text is not a string');
-        return;
-      }
-      if (payload.suite) {
-        const entry = this.suiteOverrides.get(payload.suite) ?? { attributes: [] };
-        entry.description = payload.text;
-        this.suiteOverrides.set(payload.suite, entry);
-        return;
-      }
-      const tempId = this.testObj?.tempId;
-      if (!tempId) {
-        debug('rp:setDescription ignored: no open test');
-        return;
-      }
-      const entry = this.testOverrides.get(tempId) ?? { attributes: [] };
-      entry.description = payload.text;
-      this.testOverrides.set(tempId, entry);
-    } catch (err) {
-      debug('rp:setDescription handler error: %O', err);
-    }
-  };
-
-  private unregisterRpListeners(): void {
-    process.off(EVENTS.ADD_ATTRIBUTES, this.handleAddAttributes);
-    process.off(EVENTS.SET_DESCRIPTION, this.handleSetDescription);
   }
 
   addLog = (data: LogOptions, file?: Attachment): void => {
@@ -171,20 +111,13 @@ class ReportPortalPlugin extends BaseReporter {
   }
 
   async onWorkersEnd(result: CodeceptJS.Result) {
-    try {
-      if (this.config.launchId) return;
-      this.launchStatus = result.hasFailed ? STATUSES.FAILED : STATUSES.PASSED;
-      await this.finishLaunch();
-    } finally {
-      this.unregisterRpListeners();
-    }
+    if (this.config.launchId) return;
+    this.launchStatus = result.hasFailed ? STATUSES.FAILED : STATUSES.PASSED;
+    await this.finishLaunch();
   }
 
   async onBegin() {
-    // Idempotent re-attach: covers pool-mode reuse and re-adds after a prior `onEnd`.
-    this.unregisterRpListeners();
-    process.on(EVENTS.ADD_ATTRIBUTES, this.handleAddAttributes);
-    process.on(EVENTS.SET_DESCRIPTION, this.handleSetDescription);
+    this.registerReportingApiListeners();
 
     await this.connect();
     output.print(
@@ -315,28 +248,22 @@ class ReportPortalPlugin extends BaseReporter {
       }).promise;
     }
 
-    const overrides = this.testOverrides.get(testTempId);
     this.rpClient.finishTestItem(testTempId, {
       endTime: test.endTime || this.rpClient.helpers.now(),
       status: STATUSES.FAILED,
       message,
-      ...(overrides?.attributes.length ? { attributes: overrides.attributes } : {}),
-      ...(overrides?.description !== undefined ? { description: overrides.description } : {}),
+      ...this.consumeItemMetadata(TEST_ITEM_TYPES.TEST, testTempId),
     } as FinishTestItemOptions);
-    this.testOverrides.delete(testTempId);
   }
 
   onTestPassed(test: RpTest) {
-    debug(`${test.tempId}: Test '${test.title}' passed.`);
-    const tempId = test.tempId as string;
-    const overrides = this.testOverrides.get(tempId);
-    this.rpClient.finishTestItem(tempId, {
+    const testTempId = test.tempId as string;
+    debug(`${testTempId}: Test '${test.title}' passed.`);
+    this.rpClient.finishTestItem(testTempId, {
       endTime: test.endTime || this.rpClient.helpers.now(),
       status: STATUSES.PASSED,
-      ...(overrides?.attributes.length ? { attributes: overrides.attributes } : {}),
-      ...(overrides?.description !== undefined ? { description: overrides.description } : {}),
+      ...this.consumeItemMetadata(TEST_ITEM_TYPES.TEST, testTempId),
     });
-    this.testOverrides.delete(tempId);
   }
 
   onTestEnd() {
@@ -352,15 +279,11 @@ class ReportPortalPlugin extends BaseReporter {
   onSuiteEnd(suite: RpSuite) {
     recorder.add(async () => {
       debug(`${suite.tempId}: Suite '${suite.title}' finished.`);
-      const overrides = this.suiteOverrides.get(suite.title);
       // No status: ReportPortal derives it from the children.
-      const response = this.rpClient.finishTestItem(suite.tempId as string, {
+      return this.rpClient.finishTestItem(suite.tempId as string, {
         endTime: suite.endTime || this.rpClient.helpers.now(),
-        ...(overrides?.attributes.length ? { attributes: overrides.attributes } : {}),
-        ...(overrides?.description !== undefined ? { description: overrides.description } : {}),
+        ...this.consumeItemMetadata(TEST_ITEM_TYPES.SUITE, suite.title),
       });
-      this.suiteOverrides.delete(suite.title);
-      return response;
     });
   }
 
@@ -369,7 +292,8 @@ class ReportPortalPlugin extends BaseReporter {
     try {
       if (!this.config.launchId) await this.finishLaunch();
     } finally {
-      this.unregisterRpListeners();
+      this.removeReportingApiListeners();
+      this.suiteMetadata.clear();
     }
   }
 
@@ -523,14 +447,94 @@ class ReportPortalPlugin extends BaseReporter {
       status: rpStatus(step.status),
     });
   }
+
+  private registerReportingApiListeners(): void {
+    this.removeReportingApiListeners();
+    process.on(EVENTS.ADD_ATTRIBUTES, this.handleAddAttributes);
+    process.on(EVENTS.SET_DESCRIPTION, this.handleSetDescription);
+  }
+
+  private removeReportingApiListeners(): void {
+    process.off(EVENTS.ADD_ATTRIBUTES, this.handleAddAttributes);
+    process.off(EVENTS.SET_DESCRIPTION, this.handleSetDescription);
+  }
+
+  private readonly handleAddAttributes = (payload: AddAttributesPayload): void => {
+    try {
+      if (!payload || !Array.isArray(payload.attributes)) {
+        debug('rp:addAttributes ignored: payload.attributes is not an array');
+        return;
+      }
+
+      const targetMetadata = this.getOrCreateTargetMetadata(payload.suite);
+      if (!targetMetadata) {
+        debug('rp:addAttributes ignored: no open test');
+        return;
+      }
+
+      targetMetadata.attributes = targetMetadata.attributes.concat(payload.attributes);
+    } catch (err) {
+      debug('rp:addAttributes handler error: %O', err);
+    }
+  };
+
+  private readonly handleSetDescription = (payload: SetDescriptionPayload): void => {
+    try {
+      if (!payload || typeof payload.text !== 'string') {
+        debug('rp:setDescription ignored: payload.text is not a string');
+        return;
+      }
+
+      const targetMetadata = this.getOrCreateTargetMetadata(payload.suite);
+      if (!targetMetadata) {
+        debug('rp:setDescription ignored: no open test');
+        return;
+      }
+
+      targetMetadata.description = payload.text;
+    } catch (err) {
+      debug('rp:setDescription handler error: %O', err);
+    }
+  };
+
+  private getOrCreateTargetMetadata(suiteTitle?: string): ItemMetadata | null {
+    const metadataMap = suiteTitle ? this.suiteMetadata : this.testMetadata;
+    const itemKey = suiteTitle || this.testObj?.tempId;
+    if (!itemKey) return null;
+
+    let metadata = metadataMap.get(itemKey);
+    if (!metadata) {
+      metadata = { attributes: [] };
+      metadataMap.set(itemKey, metadata);
+    }
+    return metadata;
+  }
+
+  private consumeItemMetadata(
+    itemType: TEST_ITEM_TYPES,
+    itemKey: string,
+  ): Partial<FinishTestItemOptions> {
+    const metadataMap = itemType === TEST_ITEM_TYPES.SUITE ? this.suiteMetadata : this.testMetadata;
+    const metadata = metadataMap.get(itemKey);
+    if (!metadata) return {};
+
+    metadataMap.delete(itemKey);
+
+    const finishOptions: Partial<FinishTestItemOptions> = {};
+    if (metadata.attributes.length) {
+      finishOptions.attributes = metadata.attributes;
+    }
+    if (metadata.description) {
+      finishOptions.description = metadata.description;
+    }
+    return finishOptions;
+  }
 }
 
 function plugin(config: PluginConfig): ReportPortalPlugin {
   return new ReportPortalPlugin(config);
 }
 
-// Allow `const { ReportingApi } = require('@reportportal/agent-js-codecept')`
-// while `require(...)` still returns the factory.
 // eslint-disable-next-line @typescript-eslint/no-namespace
 namespace plugin {
   // eslint-disable-next-line import/prefer-default-export, @typescript-eslint/no-shadow

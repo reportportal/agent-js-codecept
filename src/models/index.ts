@@ -11,7 +11,7 @@ export interface SetDescriptionPayload {
   suite?: string;
 }
 
-export interface FinishOverrides {
+export interface ItemMetadata {
   attributes: Attribute[];
   description?: string;
 }
