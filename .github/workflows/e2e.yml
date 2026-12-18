@@ -1,0 +1,84 @@
+# Copyright 2026 EPAM Systems
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: e2e
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - develop
+      - master
+    paths-ignore:
+      - README.md
+      - CHANGELOG.md
+  schedule:
+    - cron: '0 3 * * *'
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      available: ${{ steps.secrets.outputs.available }}
+    steps:
+      - name: Check ReportPortal secrets are available
+        id: secrets
+        env:
+          RP_API_KEY: ${{ secrets.RP_API_KEY }}
+        run: |
+          if [ -n "$RP_API_KEY" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::ReportPortal secrets are unavailable (e.g. fork PR); skipping e2e."
+          fi
+
+  e2e:
+    needs: check
+    if: needs.check.outputs.available == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        codeceptjs: ['3.6', '3.7']
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Install dependencies
+        run: npm install
+      - name: Install e2e dependencies
+        working-directory: e2e
+        run: npm install
+      - name: Run e2e tests
+        working-directory: e2e
+        run: npm test
+        env:
+          E2E_CODECEPTJS: ${{ matrix.codeceptjs }}
+          RP_ENDPOINT: ${{ secrets.RP_ENDPOINT }}
+          RP_API_KEY: ${{ secrets.RP_API_KEY }}
+          RP_PROJECT: ${{ secrets.RP_PROJECT }}
+      - name: Upload e2e output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-output-codeceptjs-${{ matrix.codeceptjs }}
+          path: e2e/output
+          if-no-files-found: ignore

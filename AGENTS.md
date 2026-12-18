@@ -6,16 +6,17 @@ See `DEV_GUIDE.md` for event flow, item tree, `run-workers` lifecycle, and code 
 
 ## Commands
 
-| Task       | Command                                                                          |
-| ---------- | -------------------------------------------------------------------------------- |
-| Install    | `npm install` (`package-lock.json` is gitignored)                                |
-| Build      | `npm run build` (cleans `build/`, runs `tsc`)                                    |
-| Lint       | `npm run lint` (ESLint over `src/`, `__tests__/`)                                |
-| Format     | `npm run format:check`; fix with `npx prettier --write <files>`                  |
-| Test       | `npm test`; one file `npx jest __tests__/config.test.js`; one test `-t "<name>"` |
-| Code graph | `npm run codegraph` (sync), `-- --force` (rebuild)                               |
+| Task       | Command                                                                                          |
+| ---------- | ------------------------------------------------------------------------------------------------ |
+| Install    | `npm install` (`package-lock.json` is gitignored)                                                |
+| Build      | `npm run build` (cleans `build/`, runs `tsc`)                                                    |
+| Lint       | `npm run lint` (ESLint over `src/`, `__tests__/`)                                                |
+| Format     | `npm run format:check`; fix with `npx prettier --write <files>`                                  |
+| Test       | `npm test`; one file `npx jest __tests__/config.test.js`; one test `-t "<name>"`                 |
+| E2E        | `cd e2e && npm install && npm test` (needs `RP_*` in `e2e/.env`; reports to a real ReportPortal) |
+| Code graph | `npm run codegraph` (sync), `-- --force` (rebuild)                                               |
 
-CI (`.github/workflows/CI-pipeline.yml`, Node 24): `npm install` → `npm audit --audit-level=high --omit=dev` → build → lint → format:check → test.
+CI (`.github/workflows/CI-pipeline.yml`, Node 24): `npm install` → `npm audit --audit-level=high --omit=dev` → build → lint → format:check → test. E2E runs separately in `.github/workflows/e2e.yml` (see `DEV_GUIDE.md` → E2E tests).
 
 ## Rules & gotchas
 
@@ -56,7 +57,7 @@ Users depend on these. Ask before changing any, and update `README.md` in the sa
 - `ts-jest` preset; files match `__tests__/**/*.test.{ts,js}`. Every `src/` change comes with a test.
 - Plugin tests: `jest.resetModules()`, set `global.codeceptjs`, mock `@reportportal/client-javascript`, `require('../src')`, then `delete global.codeceptjs`. Reuse `makeCodeceptStub` / `makeRpClientImpl` from `__tests__/exports.test.js`.
 - The stub's `recorder.add` runs synchronously; fire events through the stub's `handlers` map.
-- Test `src/utils.ts` and `src/config.ts` directly, without the stub. Never hit a real ReportPortal.
+- Test `src/utils.ts` and `src/config.ts` directly, without the stub. Never hit a real ReportPortal from the unit tests in `__tests__/`; `e2e/` intentionally does and is not part of `npm test`.
 
 ## Code graph
 
@@ -68,6 +69,7 @@ When `codegraph` MCP tools are available (`.codegraph/`, gitignored), prefer `co
 
 - Run `npm run lint`, `npm run format:check`, `npm run build`, and `npm test` before calling a change done.
 - Update `README.md` when a user-facing option, env var, or default changes.
+- Optional, not required for every change: run the e2e suite when changing reporting behavior.
 
 **Ask first**
 
