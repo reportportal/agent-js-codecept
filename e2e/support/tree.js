@@ -5,6 +5,10 @@
  * Sibling order is not compared: ReportPortal assigns ids in arrival order and
  * steps often share a millisecond start time, so `toComparable` sorts children
  * by content on both sides.
+ *
+ * Earlier attempts of a retried test are not in the item list: they come in the
+ * `retries` field of the last attempt, while their children are in the list.
+ * They become the `retries` of the last attempt's node.
  */
 
 function buildTree(items, logs = []) {
@@ -14,11 +18,21 @@ function buildTree(items, logs = []) {
     logsByItem.get(log.itemId).push(log);
   }
 
-  const nodes = new Map(
-    items.map((item) => [item.id, { item, logs: logsByItem.get(item.id) || [], children: [] }]),
-  );
+  const nodes = new Map();
+  const add = (item) => {
+    const node = { item, logs: logsByItem.get(item.id) || [], children: [], retries: [] };
+    nodes.set(item.id, node);
+    return node;
+  };
+  for (const item of items) {
+    const node = add(item);
+    node.retries = (item.retries || []).map(add);
+  }
+  const retryIds = new Set(items.flatMap((item) => (item.retries || []).map(({ id }) => id)));
+
   const roots = [];
   for (const node of nodes.values()) {
+    if (retryIds.has(node.item.id)) continue;
     const parent = node.item.parent && nodes.get(node.item.parent);
     if (parent) parent.children.push(node);
     else roots.push(node);
@@ -33,7 +47,7 @@ const sortAttributes = (attributes) =>
 
 /**
  * Plain shape used in assertions:
- * `{ name, type, status, hasStats?, description?, attributes?, children? }`.
+ * `{ name, type, status, hasStats?, description?, attributes?, children?, retries? }`.
  * `hasStats` appears only when false (nested steps); empty fields are left out.
  */
 function normalize(node) {
@@ -43,6 +57,7 @@ function normalize(node) {
   if (item.description) out.description = item.description;
   if (item.attributes && item.attributes.length) out.attributes = sortAttributes(item.attributes);
   if (node.children.length) out.children = node.children.map(normalize);
+  if (node.retries.length) out.retries = node.retries.map(normalize);
   return out;
 }
 
@@ -61,7 +76,10 @@ const canonical = (value) => {
 
 const sortKey = (node) => JSON.stringify(canonical(node));
 
-/** Recursively sorts children (and attributes) so that sibling order is ignored. */
+/**
+ * Recursively sorts children (and attributes) so that sibling order is ignored.
+ * Retries keep their order.
+ */
 function toComparable(node) {
   const out = { ...node };
   if (out.attributes) out.attributes = sortAttributes(out.attributes);
@@ -70,14 +88,16 @@ function toComparable(node) {
       .map(toComparable)
       .sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
   }
+  if (out.retries) out.retries = out.retries.map(toComparable);
   return out;
 }
 
-/** Depth-first list of all nodes (raw, with `item` and `logs`). */
+/** Depth-first list of all nodes, earlier attempts included (raw, with `item` and `logs`). */
 function flatten(roots) {
   const out = [];
   const visit = (node) => {
     out.push(node);
+    node.retries.forEach(visit);
     node.children.forEach(visit);
   };
   roots.forEach(visit);

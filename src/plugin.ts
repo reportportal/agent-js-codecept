@@ -20,15 +20,7 @@ import type {
 
 import { BaseReporter } from './base-reporter';
 import { resolveConfig, requiredFields, shareLaunchId } from './config';
-import {
-  snapshotMetaSteps,
-  rpStatus,
-  errorMessage,
-  workersFailed,
-  runningAttempt,
-  isSuite,
-  skipReason,
-} from './utils';
+import { snapshotMetaSteps, rpStatus, errorMessage, runningAttempt, skipReason } from './utils';
 import { ReportingApi as ReportingApiImpl } from './reportingApi';
 import type {
   PluginConfig,
@@ -97,6 +89,9 @@ class ReportPortalPlugin extends BaseReporter {
   // Attempts whose item is finished, by whichever event finished it.
   private readonly reportedTests = new WeakSet<RpTest>();
 
+  // Settles once ReportPortal has finished the last failed attempt; never rejects.
+  private failedAttemptFinished: Promise<unknown> = Promise.resolve();
+
   private readonly suiteStates = new WeakMap<RpSuite, SuiteState>();
 
   // Feature.skip suites not finished yet.
@@ -143,7 +138,7 @@ class ReportPortalPlugin extends BaseReporter {
 
   async onWorkersEnd(result: WorkersResult) {
     if (this.config.launchId) return;
-    this.launchStatus = workersFailed(result) ? STATUSES.FAILED : STATUSES.PASSED;
+    this.launchStatus = result.hasFailed ? STATUSES.FAILED : STATUSES.PASSED;
     await this.finishLaunch();
   }
 
@@ -188,18 +183,19 @@ class ReportPortalPlugin extends BaseReporter {
     const suiteState = test.parent && this.suiteStates.get(test.parent);
     if (suiteState) suiteState.anyStarted = true;
     recorder.add(async () => {
-      if ((test._retries || 0) > 0) {
-        if ((test._currentRetry || 0) > 0) {
-          test.retriedTitle = `${test.title} [⟳${test._currentRetry}]`;
-        }
-      }
+      const retry = (test._currentRetry || 0) > 0;
+      // Starting a retry detaches the previous attempt from the launch: its items that
+      // ReportPortal creates afterwards get no launch.
+      if (retry) await this.failedAttemptFinished;
       this.openMetaSteps = [];
       this.stepObj = null;
+      // ReportPortal joins retries by the item name: every attempt keeps the test title.
       this.testObj = this.startTestItem(
-        test.retriedTitle || test.title,
+        test.title,
         TEST_ITEM_TYPES.STEP,
         this.suiteObj?.tempId,
         true,
+        retry,
       );
       if (this.testObj) test.tempId = this.testObj.tempId;
       this.currentTest = test;
@@ -241,14 +237,10 @@ class ReportPortalPlugin extends BaseReporter {
     this.failedStep = null;
   }
 
-  // 3.7 passes `hookName` on hook failures and emits test.failed for every test of the suite,
-  // including already passed ones; 3.6 passes the suite instead of a test.
-  async onTestFailed(test: RpTest | RpSuite, err: CodeceptError, hookName?: string) {
+  // Hook failures pass `hookName` and emit test.failed for every test of the suite,
+  // including already passed ones.
+  async onTestFailed(test: RpTest, err: CodeceptError, hookName?: string) {
     try {
-      if (isSuite(test)) {
-        await this.onHookFailed(test, err);
-        return;
-      }
       const attempt = runningAttempt(test);
       if (hookName) {
         await this.onHookFailed(test.parent, err);
@@ -263,7 +255,13 @@ class ReportPortalPlugin extends BaseReporter {
         if ((attempt._currentRetry || 0) >= (attempt._retries || 0)) {
           this.launchStatus = STATUSES.FAILED;
         }
-        if (!this.reportedTests.has(attempt)) await this.reportFailure(attempt, err);
+        if (!this.reportedTests.has(attempt)) {
+          const reported = this.reportFailure(attempt, err);
+          this.failedAttemptFinished = reported
+            .then((finish) => finish.promise)
+            .catch((error) => debug('failed attempt finish error: %O', error));
+          await reported;
+        }
       }
     } catch (error) {
       debug('test.failed handler error: %O', error);
@@ -308,10 +306,10 @@ class ReportPortalPlugin extends BaseReporter {
     }
   }
 
-  // 3.6 passes the suite after an After hook failure; 3.7 also passes tests that never started.
-  onTestEnd(test: RpTest | RpSuite) {
+  // After an After hook failure, also comes for tests that never started.
+  onTestEnd(test: RpTest) {
     recorder.add(async () => {
-      if (!isSuite(test) && (!test.tempId || test.tempId !== this.testObj?.tempId)) return;
+      if (!test.tempId || test.tempId !== this.testObj?.tempId) return;
       debug(`closing ${this.openMetaSteps.length} metasteps for failed test`);
       if (this.failedStep) await this.finishStep(this.failedStep);
       this.finishMetaSteps(0);
@@ -354,7 +352,7 @@ class ReportPortalPlugin extends BaseReporter {
       failure = { err, reported: false };
       suiteState.hookFailures.push(failure);
     }
-    // The test a Before hook ran for: CodeceptJS 3.6 sends no other event for it.
+    // The test a Before hook ran for fails with the hook error.
     const open = this.currentTest;
     if (open && open.parent === suite && !this.reportedTests.has(open)) {
       failure.reported = true;
@@ -367,7 +365,7 @@ class ReportPortalPlugin extends BaseReporter {
     err: CodeceptError,
     // Read before the first await: the next test resets it.
     failedStep: RpStep | null = this.failedStep,
-  ): Promise<void> {
+  ): Promise<ClientResponse> {
     const testTempId = attempt.tempId as string;
     this.reportedTests.add(attempt);
     const message = errorMessage(err);
@@ -398,7 +396,7 @@ class ReportPortalPlugin extends BaseReporter {
       }).promise;
     }
 
-    this.rpClient.finishTestItem(testTempId, {
+    return this.rpClient.finishTestItem(testTempId, {
       endTime: attempt.endTime || this.rpClient.helpers.now(),
       status: STATUSES.FAILED,
       message,
@@ -513,11 +511,12 @@ class ReportPortalPlugin extends BaseReporter {
     method: TEST_ITEM_TYPES,
     parentId: string | null | undefined = null,
     stats: boolean | null = null,
+    retry = false,
   ): ClientResponse<StartTestItemResponse> | null {
     try {
       const hasStats = stats || method !== TEST_ITEM_TYPES.STEP;
       return this.rpClient.startTestItem(
-        { name: testTitle, type: method, hasStats },
+        { name: testTitle, type: method, hasStats, ...(retry && { retry }) },
         this.launchObj?.tempId as string,
         parentId as string,
       );
@@ -593,8 +592,8 @@ class ReportPortalPlugin extends BaseReporter {
 
   private startMetaSteps(metaSteps: MetaStepSnapshot[]): string | undefined {
     const open = this.openMetaSteps;
-    // Identity alone merges calls of a MetaStep shared across calls (3.6 page objects,
-    // custom actor steps); content alone merges identical calls of distinct MetaSteps (3.7).
+    // Identity alone merges calls of a MetaStep shared across calls (custom actor steps);
+    // content alone merges identical calls of distinct MetaSteps (page objects).
     let kept = 0;
     while (
       kept < metaSteps.length &&

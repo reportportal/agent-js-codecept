@@ -3,8 +3,6 @@
 const { getAttachment } = require('../support/rpApi');
 const { buildTree, normalize, toComparable, flatten, findByName } = require('../support/tree');
 const {
-  IS_CODECEPTJS_3_6,
-  REPEATED_AS_TWO_META_STEPS,
   SUITES,
   skippedTestsOf,
   FAILED_STEPS,
@@ -65,16 +63,10 @@ function describeLaunchContent(getRun) {
       expect(toComparable(actual)).toEqual(toComparable(SUITES['Page objects']));
     });
 
-    // Known CodeceptJS 3.6 limitation: one MetaStep object serves every call of a page object
-    // method, so two identical consecutive calls cannot be told apart.
-    (IS_CODECEPTJS_3_6 ? it.failing : it)(
-      'reports two consecutive calls of the same method as two meta-steps',
-      () => {
-        expect(toComparable(normalize(one('repeated')))).toEqual(
-          toComparable(REPEATED_AS_TWO_META_STEPS),
-        );
-      },
-    );
+    it('reports two consecutive calls of the same method as two meta-steps', () => {
+      const [repeated] = SUITES['Page objects'].children.filter((t) => t.name === 'repeated');
+      expect(toComparable(normalize(one('repeated')))).toEqual(toComparable(repeated));
+    });
   });
 
   describe('failure logs', () => {
@@ -88,12 +80,36 @@ function describeLaunchContent(getRun) {
       },
     );
 
-    it.each(['fails', 'described fail', 'flaky'])(
-      'sends no separate error log to the test %s',
-      (name) => {
-        expect(errorsOf(one(name))).toEqual([]);
-      },
-    );
+    it.each(['fails', 'described fail'])('sends no separate error log to the test %s', (name) => {
+      expect(errorsOf(one(name))).toEqual([]);
+    });
+  });
+
+  describe('retries', () => {
+    let flaky;
+
+    beforeAll(() => {
+      [flaky] = byName.get('Retries').children;
+    });
+
+    it('reports the flaky test once, as its passed last attempt', () => {
+      expect(byName.get('Retries').children.map((node) => node.item.name)).toEqual(['flaky']);
+      expect(flaky.item.status).toBe('PASSED');
+    });
+
+    it('keeps the failed first attempt as its retry, with the failed step and its error', () => {
+      expect(flaky.retries).toHaveLength(1);
+      const [first] = flaky.retries;
+      expect(first.item.status).toBe('FAILED');
+      const failedStep = first.children.find((node) => node.item.status === 'FAILED');
+      expect(failedStep.item.name).toBe('I see file "missing-flaky.txt"');
+      expect(errorsOf(failedStep)).toHaveLength(1);
+    });
+
+    it('sends no separate error log to either attempt', () => {
+      expect(errorsOf(flaky)).toEqual([]);
+      expect(errorsOf(flaky.retries[0])).toEqual([]);
+    });
   });
 
   describe('skipped tests', () => {

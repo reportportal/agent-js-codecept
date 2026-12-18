@@ -1,4 +1,5 @@
-// Fails on the first attempt and passes on the retry: two test items, `flaky` and `flaky [⟳1]`.
+// Fails on the first attempt and passes on the retry: one `flaky` test in ReportPortal,
+// with the first attempt as its retry.
 Feature('Retries');
 
 // Mocha re-runs the scenario function on retry; the counter lives for the whole run.

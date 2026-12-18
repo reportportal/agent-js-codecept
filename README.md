@@ -21,7 +21,7 @@ When enabled this plugin sends information on test runs to ReportPortal server:
 npm i @reportportal/agent-js-codecept --save
 ```
 
-**Requires Node.js `>=16` and CodeceptJS `>=3.6.0`.**
+**Requires Node.js `>=16` and CodeceptJS `>=3.7.4 <4`.**
 
 ## Configuration
 
@@ -111,14 +111,14 @@ reported as a single suite:
 npx codeceptjs run-workers 2 --suites
 ```
 
-`--suites` works in every supported CodeceptJS version; newer versions also accept
-`--by suite`. With the default split by test (and with `--by pool`), the tests of
+`--suites` works in every supported CodeceptJS version; CodeceptJS 3.7.5 and later
+also accept `--by suite`. With the default split by test (and with `--by pool`), the tests of
 one `Feature` can run in different workers, and each worker reports its own copy
 of that suite.
 
 ## Retries, skipped tests and hook failures
 
-**Retries.** Every attempt of a retried test is a separate item; retries get the suffix ` [⟳n]` (`login`, `login [⟳1]`). Only the last attempt decides the launch status: a test that passes on a retry does not fail the launch.
+**Retries.** The attempts of a retried test (`Scenario(...).retry(n)`) are reported as ReportPortal retries of one test: each attempt keeps the test name, and the earlier attempts are shown in the retry history of the last one, with their steps and logs. Only the last attempt counts in the launch statistics and decides the launch status: a test that passes on a retry does not fail the launch.
 
 **Skipped tests** are reported with the `SKIPPED` status:
 

@@ -58,7 +58,20 @@ const getLaunch = (uuid) => get(`launch/uuid/${uuid}`);
 
 const getItems = (launchId) => getAllPages(`item?filter.eq.launchId=${launchId}`);
 
-const getLogs = (launchId) => getAllPages(`log?filter.eq.launchId=${launchId}`);
+const retriesOf = (items) => items.flatMap((item) => item.retries || []);
+
+/**
+ * Logs of the launch items. Earlier attempts of retried tests are detached from the
+ * launch, so their own logs are read by item.
+ */
+async function getLogs(launchId, items = []) {
+  const logs = await getAllPages(`log?filter.eq.launchId=${launchId}`);
+  for (const retry of retriesOf(items)) {
+    // eslint-disable-next-line no-await-in-loop
+    logs.push(...(await getAllPages(`log?filter.eq.item=${retry.id}`)));
+  }
+  return logs;
+}
 
 function findLaunches({ name, attributes = [] }) {
   const filters = [`filter.eq.name=${encodeURIComponent(name)}`];
@@ -89,10 +102,10 @@ async function waitForLaunch(
       if (!finished || launch.endTime) {
         // eslint-disable-next-line no-await-in-loop
         const items = await getItems(launch.id);
-        const done = items.every((item) => item.status !== 'IN_PROGRESS');
+        const done = [...items, ...retriesOf(items)].every((item) => item.status !== 'IN_PROGRESS');
         if (items.length === previousCount && (done || !settled)) {
           // eslint-disable-next-line no-await-in-loop
-          const logs = await getLogs(launch.id);
+          const logs = await getLogs(launch.id, items);
           return { launch, items, logs };
         }
         previousCount = items.length;

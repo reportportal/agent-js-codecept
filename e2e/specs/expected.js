@@ -1,11 +1,5 @@
 // Expected normalized item trees (see support/tree.js) for the scenarios in tests/.
 // Sibling order is not part of the expectation: compare through `toComparable`.
-const { CODECEPTJS_VERSION } = require('../codecept.conf');
-
-const [major, minor] = CODECEPTJS_VERSION.split('.').map(Number);
-// CodeceptJS 3.6 `section()` creates no meta-step.
-const IS_CODECEPTJS_3_6 = major === 3 && minor === 6;
-
 const step = (name, status = 'PASSED') => ({ name, type: 'STEP', status, hasStats: false });
 
 const metaStep = (name, children) => ({ ...step(name), children });
@@ -35,8 +29,6 @@ const checkConfig = () => metaStep('On filesPage: check config', checkConfigStep
 const fileSteps = (name) => [inRoot, step(`I see file "${name}"`)];
 const checkFile = (name) => metaStep(`On filesPage: check file "${name}"`, fileSteps(name));
 const seeProjectFile = (name) => metaStep(`I see project file "${name}"`, fileSteps(name));
-
-const REPEATED_AS_TWO_META_STEPS = test('repeated', [checkConfig(), checkConfig()]);
 
 const SECRET = 's3cr3t-e2e';
 
@@ -118,19 +110,8 @@ const SUITES = {
         step('I see file "jest.config.js"'),
       ]),
     ]),
-    test(
-      'section',
-      IS_CODECEPTJS_3_6
-        ? [checkConfig(), step('I see file "jest.config.js"')]
-        : [metaStep('Checks', [checkConfig(), step('I see file "jest.config.js"')])],
-    ),
-    // CodeceptJS 3.6 shares one MetaStep per page object method: identical consecutive calls
-    // cannot be told apart and are merged.
-    IS_CODECEPTJS_3_6
-      ? test('repeated', [
-          metaStep('On filesPage: check config', [...checkConfigSteps, ...checkConfigSteps]),
-        ])
-      : REPEATED_AS_TWO_META_STEPS,
+    test('section', [metaStep('Checks', [checkConfig(), step('I see file "jest.config.js"')])]),
+    test('repeated', [checkConfig(), checkConfig()]),
     test('different args', [
       checkFile('codecept.conf.js'),
       checkFile('package.json'),
@@ -139,16 +120,16 @@ const SUITES = {
     test('custom steps', [seeProjectFile('codecept.conf.js'), seeProjectFile('package.json')]),
   ]),
 
-  Retries: suite(
-    'Retries',
-    [
-      test('flaky', [inRoot, step('I see file "missing-flaky.txt"', 'FAILED')], {
-        status: 'FAILED',
-      }),
-      test('flaky [⟳1]', [inRoot, seeConfig]),
-    ],
-    { status: 'FAILED' },
-  ),
+  // ReportPortal joins the attempts: the last one is the test, the earlier ones its retries.
+  Retries: suite('Retries', [
+    test('flaky', [inRoot, seeConfig], {
+      retries: [
+        test('flaky', [inRoot, step('I see file "missing-flaky.txt"', 'FAILED')], {
+          status: 'FAILED',
+        }),
+      ],
+    }),
+  ]),
 
   Secrets: suite('Secrets', [
     test('masks secret', [
@@ -207,7 +188,8 @@ const SUITES = {
   ),
 };
 
-const STATISTICS = { total: 29, passed: 15, failed: 5, skipped: 9 };
+// Retries are left out: `flaky` counts once, by its last (passed) attempt.
+const STATISTICS = { total: 28, passed: 15, failed: 4, skipped: 9 };
 
 const nodesOf = (node) => [node, ...(node.children || []).flatMap(nodesOf)];
 const skippedTestsOf = (...suites) =>
@@ -217,8 +199,6 @@ const skippedTestsOf = (...suites) =>
     .map((node) => node.name);
 
 module.exports = {
-  IS_CODECEPTJS_3_6,
-  REPEATED_AS_TWO_META_STEPS,
   step,
   metaStep,
   test,

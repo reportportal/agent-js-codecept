@@ -1,6 +1,6 @@
 // Builds and packs the agent from the repo root, then installs the tarball here,
 // so the e2e run uses the package exactly as it is published.
-// E2E_CODECEPTJS (e.g. "3.6") installs that CodeceptJS version in the same step.
+// E2E_CODECEPTJS (e.g. "3.7.0") installs that CodeceptJS version in the same step.
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');

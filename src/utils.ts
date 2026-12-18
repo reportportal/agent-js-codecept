@@ -1,12 +1,5 @@
 import { STATUSES } from '@reportportal/client-javascript/constants';
-import type {
-  RpStep,
-  RpTest,
-  RpSuite,
-  CodeceptError,
-  WorkersResult,
-  MetaStepSnapshot,
-} from './models';
+import type { RpStep, RpTest, CodeceptError, MetaStepSnapshot } from './models';
 
 export function iterateMetaSteps(
   step: RpStep | null | undefined,
@@ -34,25 +27,13 @@ export function errorMessage(err: CodeceptError): string {
   return err.stack ?? err.cliMessage?.() ?? String(err);
 }
 
-export function workersFailed(result: WorkersResult): boolean {
-  if (typeof result.hasFailed === 'boolean') return result.hasFailed;
-  const { tests } = result;
-  if (!tests || Array.isArray(tests)) return false;
-  // CodeceptJS 3.6 also lists as failed the failed attempts of tests passed on retry and
-  // runtime-skipped tests; the suite entries of hook failures have no uid.
-  const notFailed = new Set(
-    [...(tests.passed ?? []), ...(tests.skipped ?? [])].map((entry) => entry.uid).filter(Boolean),
-  );
-  return (tests.failed ?? []).some((entry) => !entry.uid || !notFailed.has(entry.uid));
-}
-
 // test.passed / test.failed carry the first attempt; ctx.test is the running retry clone.
-// ctx is shared by the suite: on CodeceptJS 3.7 hook failures it is another test.
+// ctx is shared by the suite: on hook failures it is another test.
 export function runningAttempt(test: RpTest): RpTest {
   const running = test.ctx?.test;
   if (
     running &&
-    running.retriedTitle &&
+    running !== test &&
     (running._currentRetry || 0) > 0 &&
     running.title === test.title &&
     running.parent === test.parent
@@ -60,12 +41,6 @@ export function runningAttempt(test: RpTest): RpTest {
     return running;
   }
   return test;
-}
-
-// 3.6 passes the Mocha suite to test.failed / test.after on hook failures.
-export function isSuite(value: unknown): value is RpSuite {
-  const { tests, suites } = (value || {}) as Partial<RpSuite>;
-  return Array.isArray(tests) && Array.isArray(suites);
 }
 
 export function skipReason(test: RpTest): string | undefined {

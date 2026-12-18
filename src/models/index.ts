@@ -29,7 +29,6 @@ export interface ScreenshotHelper {
 // Omit to retype ctx.
 export interface RpTest extends Omit<CodeceptJS.Test, 'ctx'> {
   tempId?: string;
-  retriedTitle?: string;
   endTime?: number;
   startTime?: number;
   _retries?: number;
@@ -81,19 +80,7 @@ export interface SuiteState {
   finished: boolean;
 }
 
-// A simplified test; hook failures add the suite, which has no uid.
-export interface WorkersTestEntry {
-  uid?: string;
-  title?: string;
-}
-
-// workers.result payload: a Result on CodeceptJS 3.7, `{ suites, tests: { passed, failed, skipped } }` on 3.6.
-export interface WorkersResult {
-  hasFailed?: boolean;
-  tests?:
-    | CodeceptJS.Test[]
-    | { passed?: WorkersTestEntry[]; failed?: WorkersTestEntry[]; skipped?: WorkersTestEntry[] };
-}
+export type WorkersResult = Pick<CodeceptJS.Result, 'hasFailed'>;
 
 // Assertion errors lack stack.
 export interface CodeceptError extends Error {

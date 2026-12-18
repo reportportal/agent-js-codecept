@@ -91,6 +91,12 @@ async function start() {
 
 const finishesOf = (rp, tempId) => rp.finishTestItem.mock.calls.filter(([id]) => id === tempId);
 
+// Recorder tasks may await client promises.
+const flush = () =>
+  new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+
 afterEach(() => {
   delete global.codeceptjs;
   jest.resetModules();
@@ -114,12 +120,79 @@ describe('retried test', () => {
     const retry = { title: 'flaky', _retries: 1, _currentRetry: 1, ctx: suiteCtx };
     suiteCtx.test = retry;
     await env.fire('event.test.before', retry);
+    await flush();
     return { ...env, original, retry };
   }
 
+  const startOf = (rp, tempId) =>
+    rp.startTestItem.mock.calls[
+      rp.startTestItem.mock.results.findIndex(({ value }) => value.tempId === tempId)
+    ];
+
+  test('the retry is started as a ReportPortal retry with the same name', async () => {
+    const { rp, original, retry } = await failFirstAttempt();
+
+    const [firstData, , firstParent] = startOf(rp, original.tempId);
+    const [retryData, , retryParent] = startOf(rp, retry.tempId);
+    expect(firstData).toEqual({ name: 'flaky', type: 'STEP', hasStats: true });
+    expect(retryData).toEqual({ name: 'flaky', type: 'STEP', hasStats: true, retry: true });
+    expect(retryParent).toBe(firstParent);
+  });
+
+  test('the retry starts once ReportPortal has finished the failed first attempt', async () => {
+    const { rp, fire } = await start();
+    await fire('event.suite.before', { title: 'Retries' });
+    const suiteCtx = {};
+    const original = { title: 'flaky', _retries: 1, _currentRetry: 0, ctx: suiteCtx };
+    suiteCtx.test = original;
+    await fire('event.test.before', original);
+    let finishFirst;
+    rp.finishTestItem.mockImplementationOnce(() => ({
+      promise: new Promise((resolve) => {
+        finishFirst = resolve;
+      }),
+    }));
+    await fire('event.test.failed', original, new Error('first attempt'));
+    await fire('event.test.after', original);
+    const retry = { title: 'flaky', _retries: 1, _currentRetry: 1, ctx: suiteCtx };
+    suiteCtx.test = retry;
+
+    await fire('event.test.before', retry);
+    await flush();
+    expect(finishesOf(rp, original.tempId)).toEqual([
+      [original.tempId, expect.objectContaining({ status: 'failed' })],
+    ]);
+    expect(rp.startTestItem).toHaveBeenCalledTimes(2);
+    expect(retry.tempId).toBeUndefined();
+
+    finishFirst({});
+    await flush();
+    expect(rp.startTestItem).toHaveBeenCalledTimes(3);
+    expect(startOf(rp, retry.tempId)[0]).toMatchObject({ name: 'flaky', retry: true });
+  });
+
+  test('the retry starts even if finishing the first attempt fails', async () => {
+    const { rp, fire } = await start();
+    await fire('event.suite.before', { title: 'Retries' });
+    const suiteCtx = {};
+    const original = { title: 'flaky', _retries: 1, _currentRetry: 0, ctx: suiteCtx };
+    suiteCtx.test = original;
+    await fire('event.test.before', original);
+    rp.finishTestItem.mockImplementationOnce(() => ({
+      promise: Promise.reject(new Error('finish rejected')),
+    }));
+    await fire('event.test.failed', original, new Error('first attempt'));
+    await fire('event.test.after', original);
+    const retry = { title: 'flaky', _retries: 1, _currentRetry: 1, ctx: suiteCtx };
+    suiteCtx.test = retry;
+
+    await fire('event.test.before', retry);
+    await flush();
+    expect(retry.tempId).toBeDefined();
+  });
+
   test('passing on retry finishes the retry item, and the first attempt only once', async () => {
     const { mod, rp, fire, original, retry } = await failFirstAttempt();
-    expect(rp.startTestItem.mock.calls.at(-1)[0].name).toBe('flaky [⟳1]');
     mod.ReportingApi.addAttributes([{ key: 'attempt', value: '2' }]);
 
     await fire('event.test.passed', original);
@@ -401,12 +474,6 @@ describe('addLog target', () => {
 });
 
 describe('skipped tests and hook failures', () => {
-  // suite.after work runs in the recorder and awaits client promises.
-  const flush = () =>
-    new Promise((resolve) => {
-      setImmediate(resolve);
-    });
-
   // Mocha-like: tests share the suite ctx and know their parent; suites list their tests.
   function makeSuite(title, tests) {
     const suite = { title, tests: [], suites: [], ctx: {} };
@@ -420,6 +487,10 @@ describe('skipped tests and hook failures', () => {
     pending: true,
     opts: { skipInfo: { message, isFastSkipped: true } },
   });
+  // CodeceptJS emits test.failed with the hook name for every test of the suite.
+  const failByHook = async (run, suite, err, hookName) => {
+    for (const test of suite.tests) await run.fire('event.test.failed', test, err, hookName);
+  };
 
   async function startRun() {
     const env = await start();
@@ -677,11 +748,11 @@ describe('skipped tests and hook failures', () => {
       opts: { skipInfo: { message: "Skipped due to failure in 'before' hook" } },
     };
 
-    async function runBeforeSuite(failed, { emitSkipped }) {
+    async function runBeforeSuite({ emitSkipped }) {
       const run = await startRun();
       const suite = makeSuite('BeforeSuiteFails', { 'bs one': {}, 'bs two': {}, 'bs three': {} });
       await run.fire('event.suite.before', suite);
-      await failed(run, suite);
+      await failByHook(run, suite, boom, 'BeforeSuite');
       await run.fire('event.suite.after', suite);
       if (emitSkipped) {
         for (const title of ['bs two', 'bs three']) {
@@ -693,52 +764,34 @@ describe('skipped tests and hook failures', () => {
       return { run, suite };
     }
 
-    const v36 = (run, suite) => run.fire('event.test.failed', suite, boom);
-    const v37 = async (run, suite) => {
-      for (const test of suite.tests)
-        await run.fire('event.test.failed', test, boom, 'BeforeSuite');
-    };
-
     test.each([
-      ['3.6 (suite passed to test.failed)', v36, true],
-      ['3.7 run (fan-out with hookName)', v37, true],
-      ['3.7 run-workers (no test.skipped)', v37, false],
-    ])(
-      '%s: first test FAILED with the hook error, the others SKIPPED',
-      async (_, failed, emitSkipped) => {
-        const { run, suite } = await runBeforeSuite(failed, { emitSkipped });
+      ['run (test.skipped for the leftovers)', true],
+      ['run-workers (no test.skipped)', false],
+    ])('%s: first test FAILED with the hook error, the others SKIPPED', async (_, emitSkipped) => {
+      const { run, suite } = await runBeforeSuite({ emitSkipped });
 
-        expect(run.finishes('bs one')).toEqual([expect.objectContaining({ status: 'failed' })]);
-        expect(run.errorLogs('bs one')).toHaveLength(1);
-        expect(run.errorLogs('bs one')[0][1].message).toContain('BeforeSuite boom');
-        for (const name of ['bs two', 'bs three']) {
-          expect(run.item(name).parent).toBe(suite.tempId);
-          expect(run.finishes(name)).toEqual([
-            expect.objectContaining({
-              status: 'skipped',
-              description: 'Skipped due to failure in hook',
-            }),
-          ]);
-        }
-        expect(run.finishes('BeforeSuiteFails')).toHaveLength(1);
-        expect(run.finishes('BeforeSuiteFails')[0]).not.toHaveProperty('status');
-        expect(run.errorLogs('BeforeSuiteFails')).toEqual([]);
-        expect(run.launchStatus()).toBe('failed');
-        run.expectEveryItemFinishedOnce();
-      },
-    );
+      expect(run.finishes('bs one')).toEqual([expect.objectContaining({ status: 'failed' })]);
+      expect(run.errorLogs('bs one')).toHaveLength(1);
+      expect(run.errorLogs('bs one')[0][1].message).toContain('BeforeSuite boom');
+      for (const name of ['bs two', 'bs three']) {
+        expect(run.item(name).parent).toBe(suite.tempId);
+        expect(run.finishes(name)).toEqual([
+          expect.objectContaining({
+            status: 'skipped',
+            description: 'Skipped due to failure in hook',
+          }),
+        ]);
+      }
+      expect(run.finishes('BeforeSuiteFails')).toHaveLength(1);
+      expect(run.finishes('BeforeSuiteFails')[0]).not.toHaveProperty('status');
+      expect(run.errorLogs('BeforeSuiteFails')).toEqual([]);
+      expect(run.launchStatus()).toBe('failed');
+      run.expectEveryItemFinishedOnce();
+    });
   });
 
   describe('Before failure', () => {
-    test.each([
-      ['3.6', (run, suite, err) => run.fire('event.test.failed', suite, err)],
-      [
-        '3.7',
-        async (run, suite, err) => {
-          for (const test of suite.tests) await run.fire('event.test.failed', test, err, 'Before');
-        },
-      ],
-    ])('%s, on every test: the open test FAILED, the others SKIPPED', async (_, failed) => {
+    test('on every test: the open test FAILED, the others SKIPPED', async () => {
       const run = await startRun();
       const suite = makeSuite('BeforeFails', { 'b one': {}, 'b two': {}, 'b three': {} });
       const hookStep = { toString: () => 'I am in path "."' };
@@ -748,7 +801,7 @@ describe('skipped tests and hook failures', () => {
       await run.fire('event.step.before', hookStep);
       await run.fire('event.step.passed', hookStep);
       await run.fire('event.step.after', hookStep);
-      await failed(run, suite, new Error('Before boom'));
+      await failByHook(run, suite, new Error('Before boom'), 'Before');
       await run.fire('event.test.after', testOf(suite, 'b one'));
       await run.fire('event.suite.after', suite);
       await run.endRun();
@@ -762,15 +815,7 @@ describe('skipped tests and hook failures', () => {
       run.expectEveryItemFinishedOnce();
     });
 
-    test.each([
-      ['3.6', (run, suite, err) => run.fire('event.test.failed', suite, err)],
-      [
-        '3.7',
-        async (run, suite, err) => {
-          for (const test of suite.tests) await run.fire('event.test.failed', test, err, 'Before');
-        },
-      ],
-    ])('%s, on the 2nd test: the passed 1st test is left alone', async (_, failed) => {
+    test('on the 2nd test: the passed 1st test is left alone', async () => {
       const run = await startRun();
       const suite = makeSuite('BeforeFailsOnSecond', {
         'b2 one': {},
@@ -781,7 +826,7 @@ describe('skipped tests and hook failures', () => {
       await run.fire('event.suite.before', suite);
       await run.pass(testOf(suite, 'b2 one'));
       await run.begin(testOf(suite, 'b2 two'));
-      await failed(run, suite, new Error('Before boom on 2nd'));
+      await failByHook(run, suite, new Error('Before boom on 2nd'), 'Before');
       await run.fire('event.test.after', testOf(suite, 'b2 two'));
       await run.fire('event.suite.after', suite);
       await run.endRun();
@@ -804,7 +849,7 @@ describe('skipped tests and hook failures', () => {
       toString: () => 'On filesPage: check',
     };
 
-    async function runAfter(failAndEnd) {
+    test('1st PASSED, 2nd SKIPPED, the error on the FAILED suite', async () => {
       const run = await startRun();
       const suite = makeSuite('AfterFailsOnFirst', { 'a one': {}, 'a two': {} });
       const first = testOf(suite, 'a one');
@@ -816,29 +861,11 @@ describe('skipped tests and hook failures', () => {
       await run.fire('event.step.passed', step);
       await run.fire('event.step.after', step);
       await run.fire('event.test.passed', first);
-      await failAndEnd(run, suite, new Error('After boom on 1st'));
+      await failByHook(run, suite, new Error('After boom on 1st'), 'After');
+      // test.after comes also for the never started test.
+      for (const test of suite.tests) await run.fire('event.test.after', test);
       await run.fire('event.suite.after', suite);
       await run.endRun();
-      return run;
-    }
-
-    test.each([
-      [
-        '3.6 (test.after gets the suite)',
-        async (run, suite, err) => {
-          await run.fire('event.test.failed', suite, err);
-          await run.fire('event.test.after', suite);
-        },
-      ],
-      [
-        '3.7 (test.after also for the never started test)',
-        async (run, suite, err) => {
-          for (const test of suite.tests) await run.fire('event.test.failed', test, err, 'After');
-          for (const test of suite.tests) await run.fire('event.test.after', test);
-        },
-      ],
-    ])('%s: 1st PASSED, 2nd SKIPPED, the error on the FAILED suite', async (_, failAndEnd) => {
-      const run = await runAfter(failAndEnd);
 
       expect(run.finishes('a one')).toEqual([expect.objectContaining({ status: 'passed' })]);
       expect(run.errorLogs('a one')).toEqual([]);
@@ -854,23 +881,14 @@ describe('skipped tests and hook failures', () => {
   });
 
   describe('AfterSuite failure', () => {
-    test.each([
-      ['3.6', (run, suite, err) => run.fire('event.test.failed', suite, err)],
-      [
-        '3.7',
-        async (run, suite, err) => {
-          for (const test of suite.tests)
-            await run.fire('event.test.failed', test, err, 'AfterSuite');
-        },
-      ],
-    ])('%s: passed tests untouched, the error on the FAILED suite', async (_, failed) => {
+    test('passed tests untouched, the error on the FAILED suite', async () => {
       const run = await startRun();
       const suite = makeSuite('AfterSuiteFails', { 'as one': {}, 'as two': {} });
 
       await run.fire('event.suite.before', suite);
       await run.pass(testOf(suite, 'as one'));
       await run.pass(testOf(suite, 'as two'));
-      await failed(run, suite, new Error('AfterSuite boom'));
+      await failByHook(run, suite, new Error('AfterSuite boom'), 'AfterSuite');
       await run.fire('event.suite.after', suite);
       await run.endRun();
 
@@ -907,7 +925,7 @@ describe('skipped tests and hook failures', () => {
     const next = makeSuite('Tail', { 'tail pass': {} });
 
     await run.fire('event.suite.before', failing);
-    await run.fire('event.test.failed', failing, new Error('BeforeSuite boom'));
+    await failByHook(run, failing, new Error('BeforeSuite boom'), 'BeforeSuite');
     await run.fire('event.suite.after', failing);
     await run.fire('event.suite.before', next);
     await run.pass(testOf(next, 'tail pass'));

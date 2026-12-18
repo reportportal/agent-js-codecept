@@ -15,9 +15,7 @@ const {
   snapshotMetaSteps,
   rpStatus,
   errorMessage,
-  workersFailed,
   runningAttempt,
-  isSuite,
   skipReason,
 } = require('../src/utils');
 
@@ -27,7 +25,6 @@ describe('runningAttempt', () => {
     title: test.title,
     parent: test.parent,
     tempId: 'retry',
-    retriedTitle: `${test.title} [⟳1]`,
     _currentRetry: 1,
     ...extra,
   });
@@ -56,7 +53,13 @@ describe('runningAttempt', () => {
     expect(runningAttempt(test)).toBe(test);
   });
 
-  test('ignores the retry of another test sharing the suite ctx (3.7 hook failures)', () => {
+  test('ignores a first attempt with the same title and parent', () => {
+    const test = { title: 't', parent: suite, tempId: 'first' };
+    test.ctx = { test: retryOf(test, { _currentRetry: 0 }) };
+    expect(runningAttempt(test)).toBe(test);
+  });
+
+  test('ignores the retry of another test sharing the suite ctx (hook failures)', () => {
     const other = { title: 'other', parent: suite };
     const test = { title: 't', parent: suite, tempId: 'first', ctx: { test: retryOf(other) } };
     expect(runningAttempt(test)).toBe(test);
@@ -66,18 +69,6 @@ describe('runningAttempt', () => {
     const test = { title: 't', parent: suite, tempId: 'first' };
     test.ctx = { test: retryOf(test, { parent: { title: 'Other' } }) };
     expect(runningAttempt(test)).toBe(test);
-  });
-});
-
-describe('isSuite', () => {
-  test('is true for a Mocha suite (3.6 hook failures pass it to test.failed)', () => {
-    expect(isSuite({ title: 'S', tests: [], suites: [] })).toBe(true);
-  });
-
-  test('is false for a test and for empty values', () => {
-    expect(isSuite({ title: 't', parent: { tests: [], suites: [] } })).toBe(false);
-    expect(isSuite(undefined)).toBe(false);
-    expect(isSuite(null)).toBe(false);
   });
 });
 
@@ -95,70 +86,6 @@ describe('skipReason', () => {
     expect(skipReason({ opts: { skipInfo: { message: '' } } })).toBeUndefined();
     expect(skipReason({ opts: {} })).toBeUndefined();
     expect(skipReason({})).toBeUndefined();
-  });
-});
-
-describe('workersFailed', () => {
-  test('uses hasFailed of the CodeceptJS 3.7 Result', () => {
-    expect(workersFailed({ hasFailed: true, tests: [] })).toBe(true);
-    expect(workersFailed({ hasFailed: false, tests: [{ title: 't' }] })).toBe(false);
-  });
-
-  test('a boolean hasFailed wins over tests.failed', () => {
-    expect(workersFailed({ hasFailed: false, tests: { failed: [{ title: 't' }] } })).toBe(false);
-  });
-
-  test('falls back to tests.failed of the CodeceptJS 3.6 payload', () => {
-    const payload = (failed) => ({
-      suites: [],
-      tests: { passed: [{ title: 'ok' }], failed, skipped: [] },
-    });
-    expect(workersFailed(payload([{ title: 'ko' }]))).toBe(true);
-    expect(workersFailed(payload([]))).toBe(false);
-  });
-
-  test('is false for an empty result', () => {
-    expect(workersFailed({})).toBe(false);
-    expect(workersFailed({ tests: {} })).toBe(false);
-  });
-
-  describe('CodeceptJS 3.6 payload', () => {
-    const payload = ({ passed = [], failed = [], skipped = [] }) => ({
-      suites: [],
-      tests: { passed, failed, skipped },
-    });
-
-    test('ignores the failed attempt of a test that passed on retry (same uid)', () => {
-      expect(
-        workersFailed(
-          payload({ passed: [{ uid: 'u1' }], failed: [{ uid: 'u1', title: 'flaky' }] }),
-        ),
-      ).toBe(false);
-    });
-
-    test('ignores a runtime-skipped test (listed in failed and skipped)', () => {
-      expect(
-        workersFailed(payload({ failed: [{ uid: 'u2' }], skipped: [{ uid: 'u2', title: 'rt' }] })),
-      ).toBe(false);
-    });
-
-    test('counts a hook failure: a suite entry without uid', () => {
-      expect(
-        workersFailed(
-          payload({ passed: [{ uid: 'u1' }], failed: [{ uid: 'u1' }, { title: 'Hooks' }] }),
-        ),
-      ).toBe(true);
-    });
-
-    test('counts a failed test that never passed', () => {
-      expect(
-        workersFailed(payload({ passed: [{ uid: 'u1' }], failed: [{ uid: 'u3' }], skipped: [] })),
-      ).toBe(true);
-    });
-
-    test('a static skip alone is not a failure', () => {
-      expect(workersFailed(payload({ skipped: [{ uid: 'u4' }] }))).toBe(false);
-    });
   });
 });
 

@@ -22,8 +22,6 @@ on:
     paths-ignore:
       - README.md
       - CHANGELOG.md
-  schedule:
-    - cron: '0 3 * * *'
 
 concurrency:
   group: e2e-${{ github.ref }}
@@ -54,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        codeceptjs: ['3.6', '3.7']
+        codeceptjs: ['3.7.4', '3.7']
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
