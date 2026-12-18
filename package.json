@@ -21,6 +21,17 @@
   "homepage": "https://github.com/reportportal/agent-js-codecept#readme",
   "main": "build/index.js",
   "types": "build/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./build/index.d.ts",
+      "default": "./build/index.js"
+    },
+    "./reportingApi": {
+      "types": "./build/reportingApi.d.ts",
+      "default": "./build/reportingApi.js"
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
     "/build"
   ],

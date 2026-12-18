@@ -8,6 +8,8 @@
    no-underscore-dangle
 */
 
+const { EVENTS } = require('@reportportal/client-javascript/constants');
+
 jest.mock('@reportportal/client-javascript', () => jest.fn());
 
 const ENV_KEYS = ['RP_API_KEY', 'RP_ENDPOINT', 'RP_PROJECT', 'RP_LAUNCH', 'RP_LAUNCH_ID'];
@@ -123,6 +125,11 @@ async function registerAndStart(config, { fireBefore = true } = {}) {
 describe('config resolution', () => {
   beforeEach(() => {
     clearRpEnv();
+  });
+
+  afterEach(() => {
+    process.removeAllListeners(EVENTS.ADD_ATTRIBUTES);
+    process.removeAllListeners(EVENTS.SET_DESCRIPTION);
   });
 
   afterAll(() => {
