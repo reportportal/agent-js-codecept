@@ -38,6 +38,7 @@ function makeCodeceptStub() {
       after: 'event.test.after',
       failed: 'event.test.failed',
       passed: 'event.test.passed',
+      skipped: 'event.test.skipped',
     },
     step: {
       before: 'event.step.before',
@@ -333,6 +334,38 @@ describe('config resolution', () => {
       });
       expect(RPClient.mock.calls[0][0].debug).toBe(false);
     });
+
+    test('skippedIsNotIssue defaults to false', async () => {
+      const { RPClient } = await registerAndStart({
+        apiKey: 'k',
+        endpoint: 'https://rp/api/v1',
+        project: 'proj',
+      });
+      expect(RPClient.mock.calls[0][0].skippedIsNotIssue).toBe(false);
+    });
+
+    test('skippedIsNotIssue: true is passed to RPClient', async () => {
+      const { RPClient } = await registerAndStart({
+        apiKey: 'k',
+        endpoint: 'https://rp/api/v1',
+        project: 'proj',
+        skippedIsNotIssue: true,
+      });
+      expect(RPClient.mock.calls[0][0].skippedIsNotIssue).toBe(true);
+    });
+  });
+
+  describe('resolveConfig', () => {
+    const { resolveConfig } = require('../src/config');
+
+    test('skippedIsNotIssue defaults to false', () => {
+      expect(resolveConfig({}).skippedIsNotIssue).toBe(false);
+    });
+
+    test('skippedIsNotIssue keeps an explicit value', () => {
+      expect(resolveConfig({ skippedIsNotIssue: true }).skippedIsNotIssue).toBe(true);
+      expect(resolveConfig({ skippedIsNotIssue: false }).skippedIsNotIssue).toBe(false);
+    });
   });
 
   describe('startLaunch options and defaults', () => {
@@ -552,19 +585,6 @@ describe('config resolution', () => {
       } finally {
         exit.mockRestore();
       }
-    });
-
-    test('events missing in the running CodeceptJS version are not subscribed to', () => {
-      jest.resetModules();
-      const ctx = makeCodeceptStub();
-      delete ctx.codeceptjs.event.workers.result;
-      global.codeceptjs = ctx.codeceptjs;
-      require('@reportportal/client-javascript').mockImplementation(makeRpClientImpl());
-
-      require('../src')(config);
-
-      expect(ctx.handlers.has(undefined)).toBe(false);
-      expect(ctx.handlers.get(ctx.codeceptjs.event.workers.before)).toHaveLength(1);
     });
   });
 

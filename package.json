@@ -13,7 +13,7 @@
     "codeceptjs-reportportal",
     "codeceptjs-rphelper"
   ],
-  "author": "Thanh Nguyen <peter.nguyentr@gmail.com>",
+  "author": "ReportPortal.io",
   "license": "Apache-2.0",
   "bugs": {
     "url": "https://github.com/reportportal/agent-js-codecept/issues"
@@ -44,7 +44,7 @@
     "lodash.clonedeep": "^4.5.0"
   },
   "peerDependencies": {
-    "codeceptjs": ">=3.6.0 <4"
+    "codeceptjs": ">=3.7.4 <4"
   },
   "scripts": {
     "build": "npm run clean && tsc",

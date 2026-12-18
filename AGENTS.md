@@ -1,21 +1,22 @@
 # AGENTS.md
 
-`@reportportal/agent-js-codecept`: a **CodeceptJS plugin** (not a reporter) that reports runs to ReportPortal via `@reportportal/client-javascript`. TypeScript → CommonJS; Node >= 16; CodeceptJS >= 3.6 < 4; Jest.
+`@reportportal/agent-js-codecept`: a **CodeceptJS plugin** (not a reporter) that reports runs to ReportPortal via `@reportportal/client-javascript`. TypeScript → CommonJS; Node >= 16; CodeceptJS >= 3.7.4 < 4; Jest.
 
 See `DEV_GUIDE.md` for event flow, item tree, `run-workers` lifecycle, and code patterns.
 
 ## Commands
 
-| Task       | Command                                                                          |
-| ---------- | -------------------------------------------------------------------------------- |
-| Install    | `npm install` (`package-lock.json` is gitignored)                                |
-| Build      | `npm run build` (cleans `build/`, runs `tsc`)                                    |
-| Lint       | `npm run lint` (ESLint over `src/`, `__tests__/`)                                |
-| Format     | `npm run format:check`; fix with `npx prettier --write <files>`                  |
-| Test       | `npm test`; one file `npx jest __tests__/config.test.js`; one test `-t "<name>"` |
-| Code graph | `npm run codegraph` (sync), `-- --force` (rebuild)                               |
+| Task       | Command                                                                                          |
+| ---------- | ------------------------------------------------------------------------------------------------ |
+| Install    | `npm install` (`package-lock.json` is gitignored)                                                |
+| Build      | `npm run build` (cleans `build/`, runs `tsc`)                                                    |
+| Lint       | `npm run lint` (ESLint over `src/`, `__tests__/`)                                                |
+| Format     | `npm run format:check`; fix with `npx prettier --write <files>`                                  |
+| Test       | `npm test`; one file `npx jest __tests__/config.test.js`; one test `-t "<name>"`                 |
+| E2E        | `cd e2e && npm install && npm test` (needs `RP_*` in `e2e/.env`; reports to a real ReportPortal) |
+| Code graph | `npm run codegraph` (sync), `-- --force` (rebuild)                                               |
 
-CI (`.github/workflows/CI-pipeline.yml`, Node 24): `npm install` → `npm audit --audit-level=high --omit=dev` → build → lint → format:check → test.
+CI (`.github/workflows/CI-pipeline.yml`, Node 24): `npm install` → `npm audit --audit-level=high --omit=dev` → build → lint → format:check → test. E2E runs separately in `.github/workflows/e2e.yml` (see `DEV_GUIDE.md` → E2E tests).
 
 ## Rules & gotchas
 
@@ -37,7 +38,14 @@ CI (`.github/workflows/CI-pipeline.yml`, Node 24): `npm install` → `npm audit 
 
 **Known traps**
 
-- `currentMetaSteps` is deep-cloned on purpose (CodeceptJS mutates steps); `startMetaSteps` diffs against it with `isEqualMetaStep`. Change only with tests.
+- CodeceptJS shares and mutates `MetaStep` objects between scheduling and execution: snapshot the chain in `onStepBegin` (`snapshotMetaSteps`). Reuse an open level only for the same object and the same key; never store state on `MetaStep` objects. Change only with tests.
+- `test.passed` / `test.failed` carry the first attempt; use `runningAttempt(test)` for the retry that runs.
+- Hook failures fan out `test.failed` with `hookName` to every test, passed ones included; an `After` failure also sends `test.after` for tests that never started. Before 3.7.4, `After` / `AfterSuite` failures send no `test.failed` (the reason for the floor).
+- Retries: every attempt keeps `test.title` (ReportPortal joins retries by name); attempts after the first start with `retry: true`, and only after `failedAttemptFinished` (ReportPortal detaches the previous attempt when the retry starts).
+- Every item finish goes through `reportedTests`, so no item is finished twice.
+- `onSuiteBegin` must stay synchronous: `test.skipped` needs `suite.tempId`.
+- Runtime `this.skip()` is finished in `test.failed` (`test.pending`), not `test.skipped`.
+- `recorder.add` is a no-op when the recorder isn't running (`Feature.skip`): do that work synchronously.
 - Use `errorMessage(err)` for error text: CodeceptJS assertion errors may lack `stack`.
 - `attachScreenshot` reads `global.output_dir`.
 - Import the client via subpaths (`@reportportal/client-javascript/constants`, `/models`).
@@ -47,16 +55,16 @@ CI (`.github/workflows/CI-pipeline.yml`, Node 24): `npm install` → `npm audit 
 Users depend on these. Ask before changing any, and update `README.md` in the same change.
 
 - `src/index.ts` uses `export = plugin` so `require()` returns the factory (`export default` breaks loading; guarded by `__tests__/exports.test.js`).
-- Config resolves explicit value → `RP_*` env var → default; empty string = unset. Removed `token` / `projectName` / `launchName` aliases stay removed.
+- Config resolves explicit value → `RP_*` env var → default; empty string = unset. Options (including `skippedIsNotIssue`, no env var, default `false`) are part of the contract. Removed `token` / `projectName` / `launchName` aliases stay removed.
 - Public API (`README.md` → Public API): `addLog` arrow property on the plugin instance (`codeceptjs.container.plugins('reportportal')`) and the `reportportal.result` event.
-- `package.json`: `main: build/index.js`, `engines.node >=16`, `peerDependencies.codeceptjs >=3.6.0 <4`, scripts.
+- `package.json`: `main: build/index.js`, `engines.node >=16`, `peerDependencies.codeceptjs >=3.7.4 <4`, scripts.
 
 ## Tests
 
 - `ts-jest` preset; files match `__tests__/**/*.test.{ts,js}`. Every `src/` change comes with a test.
 - Plugin tests: `jest.resetModules()`, set `global.codeceptjs`, mock `@reportportal/client-javascript`, `require('../src')`, then `delete global.codeceptjs`. Reuse `makeCodeceptStub` / `makeRpClientImpl` from `__tests__/exports.test.js`.
 - The stub's `recorder.add` runs synchronously; fire events through the stub's `handlers` map.
-- Test `src/utils.ts` and `src/config.ts` directly, without the stub. Never hit a real ReportPortal.
+- Test `src/utils.ts` and `src/config.ts` directly, without the stub. Never hit a real ReportPortal from the unit tests in `__tests__/`; `e2e/` intentionally does and is not part of `npm test`.
 
 ## Code graph
 
@@ -68,6 +76,7 @@ When `codegraph` MCP tools are available (`.codegraph/`, gitignored), prefer `co
 
 - Run `npm run lint`, `npm run format:check`, `npm run build`, and `npm test` before calling a change done.
 - Update `README.md` when a user-facing option, env var, or default changes.
+- Optional, not required for every change: run the e2e suite when changing reporting behavior.
 
 **Ask first**
 

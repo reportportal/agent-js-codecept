@@ -32,6 +32,7 @@ function makeCodeceptStub() {
           after: 'event.test.after',
           failed: 'event.test.failed',
           passed: 'event.test.passed',
+          skipped: 'event.test.skipped',
         },
         step: {
           before: 'event.step.before',

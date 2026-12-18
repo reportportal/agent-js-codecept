@@ -1,5 +1,5 @@
 import { STATUSES } from '@reportportal/client-javascript/constants';
-import type { RpStep, CodeceptError } from './models';
+import type { RpStep, RpTest, CodeceptError, MetaStepSnapshot } from './models';
 
 export function iterateMetaSteps(
   step: RpStep | null | undefined,
@@ -15,21 +15,37 @@ export function metaStepsToArray(step: RpStep | null | undefined): RpStep[] {
   return metaSteps;
 }
 
-export function isEqualMetaStep(
-  metastep1: RpStep | undefined,
-  metastep2: RpStep | undefined,
-): boolean {
-  if (!metastep1 && !metastep2) return true;
-  if (!metastep1 || !metastep2) return false;
-  return (
-    metastep1.actor === metastep2.actor &&
-    metastep1.name === metastep2.name &&
-    (metastep1.args || []).join(',') === (metastep2.args || []).join(',')
-  );
+export function snapshotMetaSteps(step: RpStep | null | undefined): MetaStepSnapshot[] {
+  return metaStepsToArray(step).map((metaStep) => ({
+    ref: metaStep,
+    key: [metaStep.actor, metaStep.name, (metaStep.args || []).join(',')].join('|'),
+    title: metaStep.toString(),
+  }));
 }
 
 export function errorMessage(err: CodeceptError): string {
   return err.stack ?? err.cliMessage?.() ?? String(err);
+}
+
+// test.passed / test.failed carry the first attempt; ctx.test is the running retry clone.
+// ctx is shared by the suite: on hook failures it is another test.
+export function runningAttempt(test: RpTest): RpTest {
+  const running = test.ctx?.test;
+  if (
+    running &&
+    running !== test &&
+    (running._currentRetry || 0) > 0 &&
+    running.title === test.title &&
+    running.parent === test.parent
+  ) {
+    return running;
+  }
+  return test;
+}
+
+export function skipReason(test: RpTest): string | undefined {
+  const message = test.opts?.skipInfo?.message;
+  return typeof message === 'string' && message ? message : undefined;
 }
 
 export function rpStatus(status: string | undefined): STATUSES | undefined {

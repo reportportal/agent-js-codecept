@@ -3,6 +3,11 @@ node_modules
 .idea
 build
 
+# e2e: ReportPortal credentials, CodeceptJS run output, packed agent tarball.
+e2e/.env
+e2e/output/
+e2e/*.tgz
+
 # Personal AI-tool setup stays local: everyone keeps their own .claude/ folder.
 # The shared, tracked guide is AGENTS.md.
 CLAUDE.local.md

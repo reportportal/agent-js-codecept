@@ -21,7 +21,7 @@ When enabled this plugin sends information on test runs to ReportPortal server:
 npm i @reportportal/agent-js-codecept --save
 ```
 
-**Requires Node.js `>=16` and CodeceptJS `>=3.6.0`.**
+**Requires Node.js `>=16` and CodeceptJS `>=3.7.4 <4`.**
 
 ## Configuration
 
@@ -70,6 +70,7 @@ To use this plugin you need to provide the following info:
 - `rerun`: (optional) to enable [rerun](https://github.com/reportportal/documentation/blob/master/src/md/src/DevGuides/rerun.md)
 - `rerunOf`: (optional) UUID of launch you want to rerun. If not specified, report portal will update the latest launch with the same name
 - `launchId`: (optional) ID of an already existing launch to report into. It must be in `IN_PROGRESS` status, and the agent does not finish it. With `run-workers`, the agent starts one launch and shares it across workers by itself.
+- `skippedIsNotIssue`: (optional) if `true`, skipped tests are not marked as _To Investigate_ and do not count as defects. Defaults to `false`. When enabled, the launch gets the `skippedIssue: false` system attribute.
 - `restClientConfig`: (optional) opaque object forwarded verbatim to the ReportPortal HTTP client. Use it to configure HTTP transport such as proxy, timeout, retry, and custom headers. See [`@reportportal/client-javascript` README](https://github.com/reportportal/client-javascript#http-client-options) for the accepted shape.
 
 ### Environment variables
@@ -110,10 +111,27 @@ reported as a single suite:
 npx codeceptjs run-workers 2 --suites
 ```
 
-`--suites` works in every supported CodeceptJS version; newer versions also accept
-`--by suite`. With the default split by test (and with `--by pool`), the tests of
+`--suites` works in every supported CodeceptJS version; CodeceptJS 3.7.5 and later
+also accept `--by suite`. With the default split by test (and with `--by pool`), the tests of
 one `Feature` can run in different workers, and each worker reports its own copy
 of that suite.
+
+## Retries, skipped tests and hook failures
+
+**Retries.** The attempts of a retried test (`Scenario(...).retry(n)`) are reported as ReportPortal retries of one test: each attempt keeps the test name, and the earlier attempts are shown in the retry history of the last one, with their steps and logs. Only the last attempt counts in the launch statistics and decides the launch status: a test that passes on a retry does not fail the launch.
+
+**Skipped tests** are reported with the `SKIPPED` status:
+
+- `Scenario.skip`, `xScenario` and `Scenario.todo`. The skip message, if any, becomes the test description.
+- `this.skip()` called inside a test. No error is logged and the launch is not failed.
+- `Feature.skip`. The suite and all its tests are reported as skipped. CodeceptJS emits no events for it with reporters other than the default CLI one, so it is not reported there.
+
+**Hook failures** fail the launch:
+
+- `BeforeSuite`: the first test is `FAILED` with the hook error; the other tests of the suite are `SKIPPED` ("Skipped due to failure in hook").
+- `Before`: the test it ran for is `FAILED` with the hook error; the remaining tests of the suite are `SKIPPED`.
+- `After`: the error is logged on the suite, which is finished as `FAILED`; the remaining tests of the suite are `SKIPPED`.
+- `AfterSuite`: the error is logged on the suite, which is finished as `FAILED`.
 
 ## Public API
 
