@@ -1,7 +1,7 @@
 const { runCodecept } = require('../support/runCodecept');
 const { findLaunches, waitForLaunch } = require('../support/rpApi');
 const { LAUNCH_NAME } = require('../codecept.conf');
-const { STATISTICS, IS_CODECEPTJS_3_6 } = require('./expected');
+const { STATISTICS } = require('./expected');
 const { describeLaunchContent, logLaunch } = require('./assertions');
 
 describe('codeceptjs run-workers 2 --suites', () => {
@@ -38,9 +38,7 @@ describe('codeceptjs run-workers 2 --suites', () => {
     );
   });
 
-  // Known agent behavior: onWorkersEnd reads `result.hasFailed`, which the CodeceptJS 3.6
-  // workers result lacks (it has `tests.failed`), so the launch is finished as PASSED.
-  (IS_CODECEPTJS_3_6 ? it.failing : it)('finishes the launch as FAILED', () => {
+  it('finishes the launch as FAILED', () => {
     expect(reported.launch.status).toBe('FAILED');
   });
 

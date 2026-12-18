@@ -508,6 +508,28 @@ describe('config resolution', () => {
       expect(clientCalls(ctx)[0].finishLaunch.mock.calls[0][1].status).toBe('passed');
     });
 
+    test('CodeceptJS 3.6 result (no hasFailed) with failed tests finishes the launch as failed', async () => {
+      const ctx = await registerAndStart(config, { fireBefore: false });
+      const { workers } = ctx.codeceptjs.event;
+      await fire(ctx, workers.before);
+      await fire(ctx, workers.result, {
+        suites: [{ title: 'S' }],
+        tests: { passed: [{ title: 'ok' }], failed: [{ title: 'ko' }], skipped: [] },
+      });
+      expect(clientCalls(ctx)[0].finishLaunch.mock.calls[0][1].status).toBe('failed');
+    });
+
+    test('CodeceptJS 3.6 result without failed tests finishes the launch as passed', async () => {
+      const ctx = await registerAndStart(config, { fireBefore: false });
+      const { workers } = ctx.codeceptjs.event;
+      await fire(ctx, workers.before);
+      await fire(ctx, workers.result, {
+        suites: [{ title: 'S' }],
+        tests: { passed: [{ title: 'ok' }], failed: [], skipped: [] },
+      });
+      expect(clientCalls(ctx)[0].finishLaunch.mock.calls[0][1].status).toBe('passed');
+    });
+
     test('worker joins the shared launch and never finishes it', async () => {
       process.env.RP_LAUNCH_ID = 'launch-1';
       const ctx = await registerAndStart(config);

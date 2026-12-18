@@ -3,7 +3,7 @@
 const { CODECEPTJS_VERSION } = require('../codecept.conf');
 
 const [major, minor] = CODECEPTJS_VERSION.split('.').map(Number);
-// CodeceptJS 3.6 has no workers result `hasFailed` and its `section()` creates no meta-step.
+// CodeceptJS 3.6 `section()` creates no meta-step.
 const IS_CODECEPTJS_3_6 = major === 3 && minor === 6;
 
 const step = (name, status = 'PASSED') => ({ name, type: 'STEP', status, hasStats: false });
@@ -47,6 +47,8 @@ const FAILED_STEPS = {
     'AssertionError [ERR_ASSERTION]: File missing-file.txt not found in',
   'I see file "missing-meta.txt"':
     'AssertionError [ERR_ASSERTION]: File missing-meta.txt not found in',
+  'I see file "missing-flaky.txt"':
+    'AssertionError [ERR_ASSERTION]: File missing-flaky.txt not found in',
 };
 
 const SUITES = {
@@ -101,6 +103,17 @@ const SUITES = {
     test('repeated', [checkConfig(), checkConfig()]),
   ]),
 
+  Retries: suite(
+    'Retries',
+    [
+      test('flaky', [inRoot, step('I see file "missing-flaky.txt"', 'FAILED')], {
+        status: 'FAILED',
+      }),
+      test('flaky [⟳1]', [inRoot, seeConfig]),
+    ],
+    { status: 'FAILED' },
+  ),
+
   Secrets: suite('Secrets', [
     test('masks secret', [
       step('I am in path "output"'),
@@ -110,7 +123,7 @@ const SUITES = {
   ]),
 };
 
-const STATISTICS = { total: 10, passed: 8, failed: 2 };
+const STATISTICS = { total: 12, passed: 9, failed: 3 };
 
 module.exports = {
   IS_CODECEPTJS_3_6,

@@ -47,6 +47,12 @@ export interface RpStep extends CodeceptJS.Step {
   endTime?: number;
 }
 
+// workers.result payload: a Result on CodeceptJS 3.7, `{ suites, tests: { passed, failed, skipped } }` on 3.6.
+export interface WorkersResult {
+  hasFailed?: boolean;
+  tests?: CodeceptJS.Test[] | { failed?: unknown[] };
+}
+
 // Assertion errors lack stack.
 export interface CodeceptError extends Error {
   cliMessage?: () => string;

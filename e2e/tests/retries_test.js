@@ -1,5 +1,4 @@
-// Kept out of tests/: the agent never finishes a test that passes on retry, so the
-// launch it belongs to never finishes either (see specs/retries.e2e.test.js).
+// Fails on the first attempt and passes on the retry: two test items, `flaky` and `flaky [⟳1]`.
 Feature('Retries');
 
 // Mocha re-runs the scenario function on retry; the counter lives for the whole run.

@@ -37,9 +37,12 @@ function describeLaunchContent(getRun) {
     expect(roots.map((root) => root.item.name).sort()).toEqual(Object.keys(SUITES).sort());
   });
 
-  it.each(['Basic', 'Logging', 'Metadata', 'Secrets'])('reports the %s suite tree', (name) => {
-    expect(toComparable(normalize(byName.get(name)))).toEqual(toComparable(SUITES[name]));
-  });
+  it.each(['Basic', 'Logging', 'Metadata', 'Retries', 'Secrets'])(
+    'reports the %s suite tree',
+    (name) => {
+      expect(toComparable(normalize(byName.get(name)))).toEqual(toComparable(SUITES[name]));
+    },
+  );
 
   describe('Page objects', () => {
     it('reports page object methods and sections as meta-steps', () => {
@@ -84,9 +87,12 @@ function describeLaunchContent(getRun) {
       },
     );
 
-    it.each(['fails', 'described fail'])('sends no separate error log to the test %s', (name) => {
-      expect(one(name).logs.filter((log) => log.level === 'error')).toEqual([]);
-    });
+    it.each(['fails', 'described fail', 'flaky'])(
+      'sends no separate error log to the test %s',
+      (name) => {
+        expect(one(name).logs.filter((log) => log.level === 'error')).toEqual([]);
+      },
+    );
   });
 
   describe('addLog', () => {
@@ -109,16 +115,10 @@ function describeLaunchContent(getRun) {
       expect(content.toString('utf8')).toBe(ATTACHMENT.body);
     });
 
-    it('keeps a log sent between steps inside the test', () => {
+    it('sends a log sent between steps to the test, not to the finished step', () => {
       const holders = flatten([one('logs')]).filter((node) => logsOf(node, LOGS.afterStep).length);
-      expect(holders).toHaveLength(1);
+      expect(holders.map((node) => node.item.name)).toEqual(['logs']);
       expect(logsOf(holders[0], LOGS.afterStep)).toHaveLength(1);
-    });
-
-    // Known agent behavior: addLog targets `stepObj || testObj` and stepObj is not cleared
-    // when a step finishes, so the log lands on the previous, already finished step.
-    it.failing('sends a log sent between steps to the test, not to the finished step', () => {
-      expect(logsOf(one('logs'), LOGS.afterStep)).toHaveLength(1);
     });
   });
 

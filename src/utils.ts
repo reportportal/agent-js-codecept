@@ -1,5 +1,5 @@
 import { STATUSES } from '@reportportal/client-javascript/constants';
-import type { RpStep, CodeceptError } from './models';
+import type { RpStep, RpTest, CodeceptError, WorkersResult } from './models';
 
 export function iterateMetaSteps(
   step: RpStep | null | undefined,
@@ -30,6 +30,20 @@ export function isEqualMetaStep(
 
 export function errorMessage(err: CodeceptError): string {
   return err.stack ?? err.cliMessage?.() ?? String(err);
+}
+
+export function workersFailed(result: WorkersResult): boolean {
+  if (typeof result.hasFailed === 'boolean') return result.hasFailed;
+  const { tests } = result;
+  return !Array.isArray(tests) && (tests?.failed?.length ?? 0) > 0;
+}
+
+// test.passed / test.failed carry the first attempt; ctx.test is the running retry clone.
+export function runningAttemptTempId(test: RpTest): string | undefined {
+  if (!test.tempId) return undefined;
+  const running = test.ctx?.test;
+  if (running && running.retriedTitle && (running._currentRetry || 0) > 0) return running.tempId;
+  return test.tempId;
 }
 
 export function rpStatus(status: string | undefined): STATUSES | undefined {

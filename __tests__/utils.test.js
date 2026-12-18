@@ -15,7 +15,61 @@ const {
   isEqualMetaStep,
   rpStatus,
   errorMessage,
+  workersFailed,
+  runningAttemptTempId,
 } = require('../src/utils');
+
+describe('runningAttemptTempId', () => {
+  test('is undefined for a test that was never started', () => {
+    expect(runningAttemptTempId({ title: 't' })).toBeUndefined();
+  });
+
+  test("is the test's own tempId without a retry", () => {
+    const test = { title: 't', tempId: 'first' };
+    expect(runningAttemptTempId(test)).toBe('first');
+    test.ctx = { test };
+    expect(runningAttemptTempId(test)).toBe('first');
+  });
+
+  test('is the tempId of the running retry from ctx.test', () => {
+    const retry = { title: 't', tempId: 'retry', retriedTitle: 't [⟳1]', _currentRetry: 1 };
+    expect(runningAttemptTempId({ title: 't', tempId: 'first', ctx: { test: retry } })).toBe(
+      'retry',
+    );
+  });
+
+  test('ignores a ctx.test that is not a started retry', () => {
+    const hook = { title: '"before each" hook' };
+    expect(runningAttemptTempId({ title: 't', tempId: 'first', ctx: { test: hook } })).toBe(
+      'first',
+    );
+  });
+});
+
+describe('workersFailed', () => {
+  test('uses hasFailed of the CodeceptJS 3.7 Result', () => {
+    expect(workersFailed({ hasFailed: true, tests: [] })).toBe(true);
+    expect(workersFailed({ hasFailed: false, tests: [{ title: 't' }] })).toBe(false);
+  });
+
+  test('a boolean hasFailed wins over tests.failed', () => {
+    expect(workersFailed({ hasFailed: false, tests: { failed: [{ title: 't' }] } })).toBe(false);
+  });
+
+  test('falls back to tests.failed of the CodeceptJS 3.6 payload', () => {
+    const payload = (failed) => ({
+      suites: [],
+      tests: { passed: [{ title: 'ok' }], failed, skipped: [] },
+    });
+    expect(workersFailed(payload([{ title: 'ko' }]))).toBe(true);
+    expect(workersFailed(payload([]))).toBe(false);
+  });
+
+  test('is false for an empty result', () => {
+    expect(workersFailed({})).toBe(false);
+    expect(workersFailed({ tests: {} })).toBe(false);
+  });
+});
 
 describe('errorMessage', () => {
   test('uses the stack of a regular error', () => {

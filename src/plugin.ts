@@ -21,7 +21,14 @@ import type {
 
 import { BaseReporter } from './base-reporter';
 import { resolveConfig, requiredFields, shareLaunchId } from './config';
-import { metaStepsToArray, isEqualMetaStep, rpStatus, errorMessage } from './utils';
+import {
+  metaStepsToArray,
+  isEqualMetaStep,
+  rpStatus,
+  errorMessage,
+  workersFailed,
+  runningAttemptTempId,
+} from './utils';
 import { ReportingApi as ReportingApiImpl } from './reportingApi';
 import type {
   PluginConfig,
@@ -35,6 +42,7 @@ import type {
   AddAttributesPayload,
   SetDescriptionPayload,
   ItemMetadata,
+  WorkersResult,
 } from './models';
 
 const debug = createDebug('codeceptjs:reportportal');
@@ -109,9 +117,9 @@ class ReportPortalPlugin extends BaseReporter {
     });
   }
 
-  async onWorkersEnd(result: CodeceptJS.Result) {
+  async onWorkersEnd(result: WorkersResult) {
     if (this.config.launchId) return;
-    this.launchStatus = result.hasFailed ? STATUSES.FAILED : STATUSES.PASSED;
+    this.launchStatus = workersFailed(result) ? STATUSES.FAILED : STATUSES.PASSED;
     await this.finishLaunch();
   }
 
@@ -185,7 +193,11 @@ class ReportPortalPlugin extends BaseReporter {
   }
 
   onStepEnd(step: RpStep) {
-    recorder.add(() => this.finishStep(step));
+    recorder.add(() => {
+      const result = this.finishStep(step);
+      if (this.stepObj && this.stepObj.tempId === step.tempId) this.stepObj = null;
+      return result;
+    });
   }
 
   onStepFailed(step: RpStep) {
@@ -207,19 +219,7 @@ class ReportPortalPlugin extends BaseReporter {
     // Next test resets it.
     const { failedStep } = this;
     const message = errorMessage(err);
-
-    let retriedTempId: string | undefined;
-    if (
-      test.ctx &&
-      test.ctx.test &&
-      test.ctx.test.retriedTitle &&
-      (test.ctx.test._currentRetry || 0) > 0
-    ) {
-      debug('Retried run of test');
-      retriedTempId = test.ctx.test.tempId;
-    }
-
-    const testTempId = test.tempId ? retriedTempId || test.tempId : undefined;
+    const testTempId = runningAttemptTempId(test);
     const metadata = testTempId ? this.consumeItemMetadata(testTempId) : {};
 
     if (failedStep && failedStep.tempId) {
@@ -258,7 +258,8 @@ class ReportPortalPlugin extends BaseReporter {
   }
 
   onTestPassed(test: RpTest) {
-    const testTempId = test.tempId as string;
+    const testTempId = runningAttemptTempId(test);
+    if (!testTempId) return;
     debug(`${testTempId}: Test '${test.title}' passed.`);
     this.rpClient.finishTestItem(testTempId, {
       endTime: test.endTime || this.rpClient.helpers.now(),
