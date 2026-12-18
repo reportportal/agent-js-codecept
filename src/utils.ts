@@ -1,5 +1,12 @@
 import { STATUSES } from '@reportportal/client-javascript/constants';
-import type { RpStep, RpTest, CodeceptError, WorkersResult, MetaStepSnapshot } from './models';
+import type {
+  RpStep,
+  RpTest,
+  RpSuite,
+  CodeceptError,
+  WorkersResult,
+  MetaStepSnapshot,
+} from './models';
 
 export function iterateMetaSteps(
   step: RpStep | null | undefined,
@@ -30,15 +37,40 @@ export function errorMessage(err: CodeceptError): string {
 export function workersFailed(result: WorkersResult): boolean {
   if (typeof result.hasFailed === 'boolean') return result.hasFailed;
   const { tests } = result;
-  return !Array.isArray(tests) && (tests?.failed?.length ?? 0) > 0;
+  if (!tests || Array.isArray(tests)) return false;
+  // CodeceptJS 3.6 also lists as failed the failed attempts of tests passed on retry and
+  // runtime-skipped tests; the suite entries of hook failures have no uid.
+  const notFailed = new Set(
+    [...(tests.passed ?? []), ...(tests.skipped ?? [])].map((entry) => entry.uid).filter(Boolean),
+  );
+  return (tests.failed ?? []).some((entry) => !entry.uid || !notFailed.has(entry.uid));
 }
 
 // test.passed / test.failed carry the first attempt; ctx.test is the running retry clone.
-export function runningAttemptTempId(test: RpTest): string | undefined {
-  if (!test.tempId) return undefined;
+// ctx is shared by the suite: on CodeceptJS 3.7 hook failures it is another test.
+export function runningAttempt(test: RpTest): RpTest {
   const running = test.ctx?.test;
-  if (running && running.retriedTitle && (running._currentRetry || 0) > 0) return running.tempId;
-  return test.tempId;
+  if (
+    running &&
+    running.retriedTitle &&
+    (running._currentRetry || 0) > 0 &&
+    running.title === test.title &&
+    running.parent === test.parent
+  ) {
+    return running;
+  }
+  return test;
+}
+
+// 3.6 passes the Mocha suite to test.failed / test.after on hook failures.
+export function isSuite(value: unknown): value is RpSuite {
+  const { tests, suites } = (value || {}) as Partial<RpSuite>;
+  return Array.isArray(tests) && Array.isArray(suites);
+}
+
+export function skipReason(test: RpTest): string | undefined {
+  const message = test.opts?.skipInfo?.message;
+  return typeof message === 'string' && message ? message : undefined;
 }
 
 export function rpStatus(status: string | undefined): STATUSES | undefined {

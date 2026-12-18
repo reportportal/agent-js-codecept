@@ -16,33 +16,85 @@ const {
   rpStatus,
   errorMessage,
   workersFailed,
-  runningAttemptTempId,
+  runningAttempt,
+  isSuite,
+  skipReason,
 } = require('../src/utils');
 
-describe('runningAttemptTempId', () => {
-  test('is undefined for a test that was never started', () => {
-    expect(runningAttemptTempId({ title: 't' })).toBeUndefined();
+describe('runningAttempt', () => {
+  const suite = { title: 'S' };
+  const retryOf = (test, extra = {}) => ({
+    title: test.title,
+    parent: test.parent,
+    tempId: 'retry',
+    retriedTitle: `${test.title} [⟳1]`,
+    _currentRetry: 1,
+    ...extra,
   });
 
-  test("is the test's own tempId without a retry", () => {
-    const test = { title: 't', tempId: 'first' };
-    expect(runningAttemptTempId(test)).toBe('first');
+  test('is the test itself without a ctx', () => {
+    const test = { title: 't', parent: suite, tempId: 'first' };
+    expect(runningAttempt(test)).toBe(test);
+  });
+
+  test('is the test itself when ctx.test is the same test', () => {
+    const test = { title: 't', parent: suite, tempId: 'first' };
     test.ctx = { test };
-    expect(runningAttemptTempId(test)).toBe('first');
+    expect(runningAttempt(test)).toBe(test);
   });
 
-  test('is the tempId of the running retry from ctx.test', () => {
-    const retry = { title: 't', tempId: 'retry', retriedTitle: 't [⟳1]', _currentRetry: 1 };
-    expect(runningAttemptTempId({ title: 't', tempId: 'first', ctx: { test: retry } })).toBe(
-      'retry',
-    );
+  test('is the running retry of the same test from ctx.test', () => {
+    const test = { title: 't', parent: suite, tempId: 'first' };
+    const retry = retryOf(test);
+    test.ctx = { test: retry };
+    expect(runningAttempt(test)).toBe(retry);
   });
 
   test('ignores a ctx.test that is not a started retry', () => {
     const hook = { title: '"before each" hook' };
-    expect(runningAttemptTempId({ title: 't', tempId: 'first', ctx: { test: hook } })).toBe(
-      'first',
+    const test = { title: 't', parent: suite, tempId: 'first', ctx: { test: hook } };
+    expect(runningAttempt(test)).toBe(test);
+  });
+
+  test('ignores the retry of another test sharing the suite ctx (3.7 hook failures)', () => {
+    const other = { title: 'other', parent: suite };
+    const test = { title: 't', parent: suite, tempId: 'first', ctx: { test: retryOf(other) } };
+    expect(runningAttempt(test)).toBe(test);
+  });
+
+  test('ignores a retry with the same title in another suite', () => {
+    const test = { title: 't', parent: suite, tempId: 'first' };
+    test.ctx = { test: retryOf(test, { parent: { title: 'Other' } }) };
+    expect(runningAttempt(test)).toBe(test);
+  });
+});
+
+describe('isSuite', () => {
+  test('is true for a Mocha suite (3.6 hook failures pass it to test.failed)', () => {
+    expect(isSuite({ title: 'S', tests: [], suites: [] })).toBe(true);
+  });
+
+  test('is false for a test and for empty values', () => {
+    expect(isSuite({ title: 't', parent: { tests: [], suites: [] } })).toBe(false);
+    expect(isSuite(undefined)).toBe(false);
+    expect(isSuite(null)).toBe(false);
+  });
+});
+
+describe('skipReason', () => {
+  test('is the skipInfo message', () => {
+    expect(skipReason({ opts: { skipInfo: { message: 'Test not implemented!' } } })).toBe(
+      'Test not implemented!',
     );
+  });
+
+  test('is undefined without a message', () => {
+    expect(skipReason({ opts: { skipInfo: { message: null, isFastSkipped: true } } })).toBe(
+      undefined,
+    );
+    expect(skipReason({ opts: { skipInfo: { message: '' } } })).toBeUndefined();
+    expect(skipReason({ opts: {} })).toBeUndefined();
+    expect(skipReason({})).toBeUndefined();
   });
 });
 
@@ -68,6 +120,45 @@ describe('workersFailed', () => {
   test('is false for an empty result', () => {
     expect(workersFailed({})).toBe(false);
     expect(workersFailed({ tests: {} })).toBe(false);
+  });
+
+  describe('CodeceptJS 3.6 payload', () => {
+    const payload = ({ passed = [], failed = [], skipped = [] }) => ({
+      suites: [],
+      tests: { passed, failed, skipped },
+    });
+
+    test('ignores the failed attempt of a test that passed on retry (same uid)', () => {
+      expect(
+        workersFailed(
+          payload({ passed: [{ uid: 'u1' }], failed: [{ uid: 'u1', title: 'flaky' }] }),
+        ),
+      ).toBe(false);
+    });
+
+    test('ignores a runtime-skipped test (listed in failed and skipped)', () => {
+      expect(
+        workersFailed(payload({ failed: [{ uid: 'u2' }], skipped: [{ uid: 'u2', title: 'rt' }] })),
+      ).toBe(false);
+    });
+
+    test('counts a hook failure: a suite entry without uid', () => {
+      expect(
+        workersFailed(
+          payload({ passed: [{ uid: 'u1' }], failed: [{ uid: 'u1' }, { title: 'Hooks' }] }),
+        ),
+      ).toBe(true);
+    });
+
+    test('counts a failed test that never passed', () => {
+      expect(
+        workersFailed(payload({ passed: [{ uid: 'u1' }], failed: [{ uid: 'u3' }], skipped: [] })),
+      ).toBe(true);
+    });
+
+    test('a static skip alone is not a failure', () => {
+      expect(workersFailed(payload({ skipped: [{ uid: 'u4' }] }))).toBe(false);
+    });
   });
 });
 

@@ -10,6 +10,7 @@ const EVENT_MAP = {
   onTestBegin: event.test.before,
   onTestPassed: event.test.passed,
   onTestFailed: event.test.failed,
+  onTestSkipped: event.test.skipped,
   onTestEnd: event.test.after,
   onStepBegin: event.step.before,
   onStepPassed: event.step.passed,

@@ -35,11 +35,16 @@ export interface RpTest extends Omit<CodeceptJS.Test, 'ctx'> {
   _retries?: number;
   _currentRetry?: number;
   ctx?: { test?: RpTest };
+  // Mocha fields missing from the CodeceptJS typings.
+  parent?: RpSuite;
+  pending?: boolean;
 }
 
 export interface RpSuite extends CodeceptJS.Suite {
   tempId?: string;
   endTime?: number;
+  tests: RpTest[];
+  suites: RpSuite[];
 }
 
 export interface RpStep extends CodeceptJS.Step {
@@ -61,10 +66,33 @@ export interface OpenMetaStep extends MetaStepSnapshot {
   status?: STATUSES;
 }
 
+export interface HookFailure {
+  err: CodeceptError;
+  // Logged on a test item.
+  reported: boolean;
+}
+
+export interface SuiteState {
+  // Distinct errors, in arrival order.
+  hookFailures: HookFailure[];
+  anyStarted: boolean;
+  // Started from test.skipped (Feature.skip): no suite.before / suite.after.
+  lazy: boolean;
+  finished: boolean;
+}
+
+// A simplified test; hook failures add the suite, which has no uid.
+export interface WorkersTestEntry {
+  uid?: string;
+  title?: string;
+}
+
 // workers.result payload: a Result on CodeceptJS 3.7, `{ suites, tests: { passed, failed, skipped } }` on 3.6.
 export interface WorkersResult {
   hasFailed?: boolean;
-  tests?: CodeceptJS.Test[] | { failed?: unknown[] };
+  tests?:
+    | CodeceptJS.Test[]
+    | { passed?: WorkersTestEntry[]; failed?: WorkersTestEntry[]; skipped?: WorkersTestEntry[] };
 }
 
 // Assertion errors lack stack.
@@ -83,6 +111,7 @@ type ClientOptions = Pick<
   | 'mode'
   | 'debug'
   | 'restClientConfig'
+  | 'skippedIsNotIssue'
 >;
 
 // Required keys may come from env.
@@ -93,4 +122,9 @@ export interface PluginConfig extends Partial<ClientOptions> {
 }
 
 export type FullConfig = PluginConfig &
-  Required<Pick<PluginConfig, 'launch' | 'description' | 'attributes' | 'mode' | 'debug'>>;
+  Required<
+    Pick<
+      PluginConfig,
+      'launch' | 'description' | 'attributes' | 'mode' | 'debug' | 'skippedIsNotIssue'
+    >
+  >;

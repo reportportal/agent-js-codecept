@@ -38,6 +38,7 @@ function makeCodeceptStub() {
       after: 'event.test.after',
       failed: 'event.test.failed',
       passed: 'event.test.passed',
+      skipped: 'event.test.skipped',
     },
     step: {
       before: 'event.step.before',
@@ -332,6 +333,38 @@ describe('config resolution', () => {
         project: 'proj',
       });
       expect(RPClient.mock.calls[0][0].debug).toBe(false);
+    });
+
+    test('skippedIsNotIssue defaults to false', async () => {
+      const { RPClient } = await registerAndStart({
+        apiKey: 'k',
+        endpoint: 'https://rp/api/v1',
+        project: 'proj',
+      });
+      expect(RPClient.mock.calls[0][0].skippedIsNotIssue).toBe(false);
+    });
+
+    test('skippedIsNotIssue: true is passed to RPClient', async () => {
+      const { RPClient } = await registerAndStart({
+        apiKey: 'k',
+        endpoint: 'https://rp/api/v1',
+        project: 'proj',
+        skippedIsNotIssue: true,
+      });
+      expect(RPClient.mock.calls[0][0].skippedIsNotIssue).toBe(true);
+    });
+  });
+
+  describe('resolveConfig', () => {
+    const { resolveConfig } = require('../src/config');
+
+    test('skippedIsNotIssue defaults to false', () => {
+      expect(resolveConfig({}).skippedIsNotIssue).toBe(false);
+    });
+
+    test('skippedIsNotIssue keeps an explicit value', () => {
+      expect(resolveConfig({ skippedIsNotIssue: true }).skippedIsNotIssue).toBe(true);
+      expect(resolveConfig({ skippedIsNotIssue: false }).skippedIsNotIssue).toBe(false);
     });
   });
 

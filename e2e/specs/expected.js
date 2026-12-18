@@ -15,8 +15,10 @@ const test = (name, children, extra = {}) => ({
   type: 'STEP',
   status: 'PASSED',
   ...extra,
-  children,
+  ...(children && { children }),
 });
+
+const skipped = (name, extra = {}) => test(name, undefined, { status: 'SKIPPED', ...extra });
 
 const suite = (name, children, extra = {}) => ({
   name,
@@ -54,6 +56,23 @@ const FAILED_STEPS = {
     'AssertionError [ERR_ASSERTION]: File missing-meta.txt not found in',
   'I see file "missing-flaky.txt"':
     'AssertionError [ERR_ASSERTION]: File missing-flaky.txt not found in',
+};
+
+// Item failed by a hook -> start of its error log (the stack of the hook error).
+const HOOK_ERRORS = {
+  'bs first': 'Error: e2e BeforeSuite failure\n',
+  'before second': 'Error: e2e Before failure on the 2nd scenario\n',
+};
+
+// Suite whose hook error went to no test -> start of the suite error log.
+const SUITE_ERRORS = {
+  'AfterSuite hook': 'Error: e2e AfterSuite failure\n',
+};
+
+const SKIP_REASONS = {
+  todo: 'Test not implemented!',
+  feature: 'Skipped due to "skip" on Feature.',
+  hook: 'Skipped due to failure in hook',
 };
 
 const SUITES = {
@@ -138,9 +157,64 @@ const SUITES = {
       step('I see in this file *****'),
     ]),
   ]),
+
+  Skipped: suite(
+    'Skipped',
+    [
+      test('runs before skips', [inRoot, seeConfig]),
+      skipped('static skip'),
+      skipped('x skip'),
+      skipped('todo skip', { description: SKIP_REASONS.todo }),
+      // this.skip() after a step: the step stays.
+      test('runtime skip', [inRoot], { status: 'SKIPPED' }),
+    ],
+    { status: 'FAILED' },
+  ),
+
+  'Skipped feature': suite(
+    'Skipped feature',
+    [
+      skipped('skipped feature one', { description: SKIP_REASONS.feature }),
+      skipped('skipped feature two', { description: SKIP_REASONS.feature }),
+    ],
+    { status: 'FAILED' },
+  ),
+
+  'BeforeSuite hook': suite(
+    'BeforeSuite hook',
+    [
+      test('bs first', undefined, { status: 'FAILED' }),
+      skipped('bs second', { description: SKIP_REASONS.hook }),
+      skipped('bs third', { description: SKIP_REASONS.hook }),
+    ],
+    { status: 'FAILED' },
+  ),
+
+  'Before hook': suite(
+    'Before hook',
+    [
+      test('before first', [inRoot]),
+      test('before second', undefined, { status: 'FAILED' }),
+      skipped('before third', { description: SKIP_REASONS.hook }),
+    ],
+    { status: 'FAILED' },
+  ),
+
+  'AfterSuite hook': suite(
+    'AfterSuite hook',
+    [test('as first', [inRoot]), test('as second', [inRoot])],
+    { status: 'FAILED' },
+  ),
 };
 
-const STATISTICS = { total: 14, passed: 11, failed: 3 };
+const STATISTICS = { total: 29, passed: 15, failed: 5, skipped: 9 };
+
+const nodesOf = (node) => [node, ...(node.children || []).flatMap(nodesOf)];
+const skippedTestsOf = (...suites) =>
+  suites
+    .flatMap(nodesOf)
+    .filter((node) => node.status === 'SKIPPED')
+    .map((node) => node.name);
 
 module.exports = {
   IS_CODECEPTJS_3_6,
@@ -148,10 +222,15 @@ module.exports = {
   step,
   metaStep,
   test,
+  skipped,
   suite,
   SUITES,
   STATISTICS,
+  skippedTestsOf,
   FAILED_STEPS,
+  HOOK_ERRORS,
+  SUITE_ERRORS,
+  SKIP_REASONS,
   LOGS,
   ATTACHMENT,
   SECRET,

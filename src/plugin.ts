@@ -25,7 +25,9 @@ import {
   rpStatus,
   errorMessage,
   workersFailed,
-  runningAttemptTempId,
+  runningAttempt,
+  isSuite,
+  skipReason,
 } from './utils';
 import { ReportingApi as ReportingApiImpl } from './reportingApi';
 import type {
@@ -43,11 +45,21 @@ import type {
   WorkersResult,
   MetaStepSnapshot,
   OpenMetaStep,
+  SuiteState,
 } from './models';
 
 const debug = createDebug('codeceptjs:reportportal');
 const { event, recorder, container } = codeceptjs;
 const output = codeceptjs.output as CodeceptOutput;
+
+const HOOK_SKIP_REASON = 'Skipped due to failure in hook';
+
+const newSuiteState = (): SuiteState => ({
+  hookFailures: [],
+  anyStarted: false,
+  lazy: false,
+  finished: false,
+});
 
 const helpers = container.helpers() as Record<string, ScreenshotHelper>;
 let helper: ScreenshotHelper | undefined;
@@ -78,6 +90,17 @@ class ReportPortalPlugin extends BaseReporter {
   private suiteObj: ClientResponse<StartTestItemResponse> | null = null;
 
   private testObj: ClientResponse<StartTestItemResponse> | null = null;
+
+  // The attempt testObj was started for.
+  private currentTest: RpTest | null = null;
+
+  // Attempts whose item is finished, by whichever event finished it.
+  private readonly reportedTests = new WeakSet<RpTest>();
+
+  private readonly suiteStates = new WeakMap<RpSuite, SuiteState>();
+
+  // Feature.skip suites not finished yet.
+  private readonly lazySuites = new Set<RpSuite>();
 
   private stepObj: ClientResponse<StartTestItemResponse> | null = null;
 
@@ -152,15 +175,18 @@ class ReportPortalPlugin extends BaseReporter {
     };
   }
 
+  // Not queued: test.skipped needs suite.tempId before a queued task would run. Safe because
+  // suite.before comes after the previous suite's suite.after tasks ran.
   onSuiteBegin(suite: RpSuite) {
-    recorder.add(async () => {
-      this.suiteObj = this.startTestItem(suite.title, TEST_ITEM_TYPES.TEST);
-      debug(`${this.suiteObj?.tempId}: The suiteId '${suite.title}' is started.`);
-      if (this.suiteObj) suite.tempId = this.suiteObj.tempId;
-    });
+    this.suiteStates.set(suite, newSuiteState());
+    this.suiteObj = this.startTestItem(suite.title, TEST_ITEM_TYPES.TEST);
+    debug(`${this.suiteObj?.tempId}: The suiteId '${suite.title}' is started.`);
+    if (this.suiteObj) suite.tempId = this.suiteObj.tempId;
   }
 
   onTestBegin(test: RpTest) {
+    const suiteState = test.parent && this.suiteStates.get(test.parent);
+    if (suiteState) suiteState.anyStarted = true;
     recorder.add(async () => {
       if ((test._retries || 0) > 0) {
         if ((test._currentRetry || 0) > 0) {
@@ -176,6 +202,7 @@ class ReportPortalPlugin extends BaseReporter {
         true,
       );
       if (this.testObj) test.tempId = this.testObj.tempId;
+      this.currentTest = test;
       this.failedStep = null;
       debug(`${this.testObj?.tempId}: The testId '${test.title}' is started.`);
     });
@@ -214,13 +241,137 @@ class ReportPortalPlugin extends BaseReporter {
     this.failedStep = null;
   }
 
-  async onTestFailed(test: RpTest, err: CodeceptError) {
+  // 3.7 passes `hookName` on hook failures and emits test.failed for every test of the suite,
+  // including already passed ones; 3.6 passes the suite instead of a test.
+  async onTestFailed(test: RpTest | RpSuite, err: CodeceptError, hookName?: string) {
+    try {
+      if (isSuite(test)) {
+        await this.onHookFailed(test, err);
+        return;
+      }
+      const attempt = runningAttempt(test);
+      if (hookName) {
+        await this.onHookFailed(test.parent, err);
+      } else if (test.pending === true) {
+        // Runtime this.skip(); the test.state value depends on the Mocha reporter.
+        this.finishSkipped(attempt);
+      } else if (!attempt.tempId) {
+        // Fan-out of CodeceptJS's own Before/After hooks (helpers), which carries no hookName.
+        await this.onHookFailed(test.parent, err);
+      } else {
+        // Mocha re-runs an attempt with retries left: only the last attempt decides the run.
+        if ((attempt._currentRetry || 0) >= (attempt._retries || 0)) {
+          this.launchStatus = STATUSES.FAILED;
+        }
+        if (!this.reportedTests.has(attempt)) await this.reportFailure(attempt, err);
+      }
+    } catch (error) {
+      debug('test.failed handler error: %O', error);
+    }
+  }
+
+  onTestPassed(test: RpTest) {
+    const attempt = runningAttempt(test);
+    if (!test.tempId || !attempt.tempId || this.reportedTests.has(attempt)) return;
+    this.reportedTests.add(attempt);
+    debug(`${attempt.tempId}: Test '${test.title}' passed.`);
+    this.rpClient.finishTestItem(attempt.tempId, {
+      endTime: test.endTime || this.rpClient.helpers.now(),
+      status: STATUSES.PASSED,
+      ...this.consumeItemMetadata(attempt.tempId),
+    });
+  }
+
+  // Static skips (Scenario.skip, xScenario, Scenario.todo, Feature.skip) come only through this
+  // event, and only with CodeceptJS's CLI reporter; onSuiteEnd covers the suites it misses.
+  onTestSkipped(test: RpTest) {
+    try {
+      // Runtime this.skip(): left to test.failed. After a sync skip this event comes before the
+      // recorder starts the steps scheduled earlier; they must start before the test finishes.
+      if (runningAttempt(test).tempId) return;
+      const suite = test.parent;
+      if (!suite) return;
+      // Feature.skip: no suite.before, and the recorder may be stopped.
+      if (!this.suiteStates.has(suite)) this.startLazySuite(suite);
+      const suiteState = this.suiteStates.get(suite) as SuiteState;
+      if (suiteState.finished || !suite.tempId) {
+        debug(`Skipped test '${test.title}' has no open suite item`);
+        return;
+      }
+      this.reportSkipped(test, suite.tempId, skipReason(test));
+      if (suiteState.lazy && (suite.tests || []).every((t) => this.reportedTests.has(t))) {
+        // Lazy suites have no hook failures: the finish request is sent synchronously.
+        this.finishSuite(suite);
+      }
+    } catch (error) {
+      debug('test.skipped handler error: %O', error);
+    }
+  }
+
+  // 3.6 passes the suite after an After hook failure; 3.7 also passes tests that never started.
+  onTestEnd(test: RpTest | RpSuite) {
+    recorder.add(async () => {
+      if (!isSuite(test) && (!test.tempId || test.tempId !== this.testObj?.tempId)) return;
+      debug(`closing ${this.openMetaSteps.length} metasteps for failed test`);
+      if (this.failedStep) await this.finishStep(this.failedStep);
+      this.finishMetaSteps(0);
+      if (this.testObj) this.itemMetadata.delete(this.testObj.tempId);
+      this.stepObj = null;
+      this.testObj = null;
+      this.currentTest = null;
+    });
+  }
+
+  // Hook failures always come before suite.after, so every test can be classified here.
+  onSuiteEnd(suite: RpSuite) {
+    recorder.add(async () => {
+      try {
+        await this.reportUnfinishedTests(suite);
+        await this.finishSuite(suite);
+      } catch (error) {
+        debug('suite.after handler error: %O', error);
+      }
+    });
+  }
+
+  async onEnd() {
+    debug('Finishing launch...');
+    try {
+      // Before the launchId check: workers never finish the launch but own their suites.
+      await Promise.all([...this.lazySuites].map((suite) => this.finishSuite(suite)));
+      if (!this.config.launchId) await this.finishLaunch();
+    } finally {
+      this.removeReportingApiListeners();
+    }
+  }
+
+  private async onHookFailed(suite: RpSuite | undefined, err: CodeceptError): Promise<void> {
     this.launchStatus = STATUSES.FAILED;
-    // Next test resets it.
-    const { failedStep } = this;
+    const suiteState = suite && this.suiteStates.get(suite);
+    if (!suiteState) return;
+    let failure = suiteState.hookFailures.find((known) => known.err === err);
+    if (!failure) {
+      failure = { err, reported: false };
+      suiteState.hookFailures.push(failure);
+    }
+    // The test a Before hook ran for: CodeceptJS 3.6 sends no other event for it.
+    const open = this.currentTest;
+    if (open && open.parent === suite && !this.reportedTests.has(open)) {
+      failure.reported = true;
+      await this.reportFailure(open, err);
+    }
+  }
+
+  private async reportFailure(
+    attempt: RpTest,
+    err: CodeceptError,
+    // Read before the first await: the next test resets it.
+    failedStep: RpStep | null = this.failedStep,
+  ): Promise<void> {
+    const testTempId = attempt.tempId as string;
+    this.reportedTests.add(attempt);
     const message = errorMessage(err);
-    const testTempId = runningAttemptTempId(test);
-    const metadata = testTempId ? this.consumeItemMetadata(testTempId) : {};
+    const metadata = this.consumeItemMetadata(testTempId);
 
     if (failedStep && failedStep.tempId) {
       debug('Attaching screenshot & error to failed step');
@@ -238,9 +389,7 @@ class ReportPortalPlugin extends BaseReporter {
       ).promise;
     }
 
-    if (!testTempId) return;
-
-    debug(`${testTempId}: Test '${test.title}' failed.`);
+    debug(`${testTempId}: Test '${attempt.title}' failed.`);
 
     if (!failedStep) {
       await this.rpClient.sendLog(testTempId, {
@@ -250,56 +399,101 @@ class ReportPortalPlugin extends BaseReporter {
     }
 
     this.rpClient.finishTestItem(testTempId, {
-      endTime: test.endTime || this.rpClient.helpers.now(),
+      endTime: attempt.endTime || this.rpClient.helpers.now(),
       status: STATUSES.FAILED,
       message,
       ...metadata,
     } as FinishTestItemOptions);
   }
 
-  onTestPassed(test: RpTest) {
-    const testTempId = runningAttemptTempId(test);
-    if (!testTempId) return;
-    debug(`${testTempId}: Test '${test.title}' passed.`);
-    this.rpClient.finishTestItem(testTempId, {
-      endTime: test.endTime || this.rpClient.helpers.now(),
-      status: STATUSES.PASSED,
-      ...this.consumeItemMetadata(testTempId),
+  private finishSkipped(attempt: RpTest): void {
+    if (!attempt.tempId || this.reportedTests.has(attempt)) return;
+    this.reportedTests.add(attempt);
+    debug(`${attempt.tempId}: Test '${attempt.title}' skipped.`);
+    const description = skipReason(attempt);
+    this.rpClient.finishTestItem(attempt.tempId, {
+      endTime: attempt.endTime || this.rpClient.helpers.now(),
+      status: STATUSES.SKIPPED,
+      ...(description && { description }),
+      ...this.consumeItemMetadata(attempt.tempId),
     });
   }
 
-  onTestEnd() {
-    recorder.add(async () => {
-      debug(`closing ${this.openMetaSteps.length} metasteps for failed test`);
-      if (this.failedStep) await this.finishStep(this.failedStep);
-      this.finishMetaSteps(0);
-      if (this.testObj) this.itemMetadata.delete(this.testObj.tempId);
-      this.stepObj = null;
-      this.testObj = null;
+  // A test that never ran: start and finish its item at once.
+  private reportSkipped(test: RpTest, suiteTempId: string, description?: string): void {
+    const item = this.startTestItem(test.title, TEST_ITEM_TYPES.STEP, suiteTempId, true);
+    if (!item) return;
+    test.tempId = item.tempId;
+    this.reportedTests.add(test);
+    debug(`${item.tempId}: Test '${test.title}' skipped.`);
+    this.rpClient.finishTestItem(item.tempId, {
+      endTime: this.rpClient.helpers.now(),
+      status: STATUSES.SKIPPED,
+      ...(description && { description }),
     });
   }
 
-  onSuiteEnd(suite: RpSuite) {
-    recorder.add(async () => {
-      debug(`${suite.tempId}: Suite '${suite.title}' finished.`);
-      const suiteTempId = suite.tempId as string;
-      const result = this.rpClient.finishTestItem(suiteTempId, {
-        // No status: ReportPortal derives it from the children.
-        endTime: suite.endTime || this.rpClient.helpers.now(),
-        ...this.consumeItemMetadata(suiteTempId),
-      });
-      this.suiteObj = null;
-      return result;
-    });
-  }
-
-  async onEnd() {
-    debug('Finishing launch...');
-    try {
-      if (!this.config.launchId) await this.finishLaunch();
-    } finally {
-      this.removeReportingApiListeners();
+  private async reportUnfinishedTests(suite: RpSuite): Promise<void> {
+    const suiteState = this.suiteStates.get(suite);
+    if (!suiteState || suiteState.finished || !suite.tempId) return;
+    const [hookFailure] = suiteState.hookFailures;
+    // Only BeforeSuite fails before any test starts; CodeceptJS then counts the first test failed.
+    let failFirst = Boolean(hookFailure) && !suiteState.anyStarted;
+    for (const test of suite.tests || []) {
+      if (this.reportedTests.has(test)) continue;
+      if (test.pending) {
+        this.reportSkipped(test, suite.tempId, skipReason(test));
+      } else if (!hookFailure) {
+        debug(`Test '${test.title}' got no result`);
+      } else if (failFirst && !test.tempId) {
+        failFirst = false;
+        hookFailure.reported = true;
+        const item = this.startTestItem(test.title, TEST_ITEM_TYPES.STEP, suite.tempId, true);
+        if (item) {
+          test.tempId = item.tempId;
+          await this.reportFailure(test, hookFailure.err, null);
+        }
+      } else if (test.tempId) {
+        this.finishSkipped(test);
+      } else {
+        this.reportSkipped(test, suite.tempId, HOOK_SKIP_REASON);
+      }
     }
+  }
+
+  private async finishSuite(suite: RpSuite): Promise<void> {
+    const suiteState = this.suiteStates.get(suite);
+    if (!suiteState || suiteState.finished) return;
+    suiteState.finished = true;
+    this.lazySuites.delete(suite);
+    if (this.suiteObj && this.suiteObj.tempId === suite.tempId) this.suiteObj = null;
+    const suiteTempId = suite.tempId;
+    if (!suiteTempId) return;
+    debug(`${suiteTempId}: Suite '${suite.title}' finished.`);
+
+    // AfterSuite, or After once its test was reported: no test item to log the error on.
+    const unreported = suiteState.hookFailures.filter((failure) => !failure.reported);
+    for (const { err } of unreported) {
+      await this.rpClient.sendLog(suiteTempId, {
+        level: PREDEFINED_LOG_LEVELS.ERROR,
+        message: errorMessage(err),
+      }).promise;
+    }
+
+    this.rpClient.finishTestItem(suiteTempId, {
+      // Otherwise no status: ReportPortal derives it from the children.
+      ...(unreported.length && { status: STATUSES.FAILED }),
+      endTime: suite.endTime || this.rpClient.helpers.now(),
+      ...this.consumeItemMetadata(suiteTempId),
+    });
+  }
+
+  private startLazySuite(suite: RpSuite): void {
+    this.suiteStates.set(suite, { ...newSuiteState(), lazy: true });
+    this.lazySuites.add(suite);
+    const suiteObj = this.startTestItem(suite.title, TEST_ITEM_TYPES.TEST);
+    debug(`${suiteObj?.tempId}: The skipped suite '${suite.title}' is started.`);
+    if (suiteObj) suite.tempId = suiteObj.tempId;
   }
 
   private async connect(): Promise<string | undefined> {
@@ -343,6 +537,7 @@ class ReportPortalPlugin extends BaseReporter {
       launch: this.config.launch,
       debug: this.config.debug,
       restClientConfig: this.config.restClientConfig,
+      skippedIsNotIssue: this.config.skippedIsNotIssue,
     });
 
     const options: StartLaunchOptions = {

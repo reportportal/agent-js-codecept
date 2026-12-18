@@ -28,6 +28,7 @@ function makeCodeceptStub() {
           after: 'event.test.after',
           failed: 'event.test.failed',
           passed: 'event.test.passed',
+          skipped: 'event.test.skipped',
         },
         step: {
           before: 'event.step.before',
@@ -127,6 +128,7 @@ describe('src/index exported module (TS `export =` shape)', () => {
       'event.test.after',
       'event.test.failed',
       'event.test.passed',
+      'event.test.skipped',
       'event.step.before',
       'event.step.after',
       'event.step.failed',

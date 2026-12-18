@@ -6,13 +6,17 @@ const {
   IS_CODECEPTJS_3_6,
   REPEATED_AS_TWO_META_STEPS,
   SUITES,
+  skippedTestsOf,
   FAILED_STEPS,
+  HOOK_ERRORS,
+  SUITE_ERRORS,
   LOGS,
   ATTACHMENT,
   SECRET,
 } = require('./expected');
 
 const logsOf = (node, message) => node.logs.filter((log) => log.message === message);
+const errorsOf = (node) => node.logs.filter((log) => log.level === 'error');
 
 /** Prints where to find the run in ReportPortal; Jest shows it with the spec output. */
 function logLaunch(label, run, uuid = run.launchUuid) {
@@ -40,12 +44,20 @@ function describeLaunchContent(getRun) {
     expect(roots.map((root) => root.item.name).sort()).toEqual(Object.keys(SUITES).sort());
   });
 
-  it.each(['Basic', 'Logging', 'Metadata', 'Retries', 'Secrets'])(
-    'reports the %s suite tree',
-    (name) => {
-      expect(toComparable(normalize(byName.get(name)))).toEqual(toComparable(SUITES[name]));
-    },
-  );
+  it.each([
+    'Basic',
+    'Logging',
+    'Metadata',
+    'Retries',
+    'Secrets',
+    'Skipped',
+    'Skipped feature',
+    'BeforeSuite hook',
+    'Before hook',
+    'AfterSuite hook',
+  ])('reports the %s suite tree', (name) => {
+    expect(toComparable(normalize(byName.get(name)))).toEqual(toComparable(SUITES[name]));
+  });
 
   describe('Page objects', () => {
     it('reports page object methods, custom steps and sections as meta-steps', () => {
@@ -79,7 +91,56 @@ function describeLaunchContent(getRun) {
     it.each(['fails', 'described fail', 'flaky'])(
       'sends no separate error log to the test %s',
       (name) => {
-        expect(one(name).logs.filter((log) => log.level === 'error')).toEqual([]);
+        expect(errorsOf(one(name))).toEqual([]);
+      },
+    );
+  });
+
+  describe('skipped tests', () => {
+    const skippedTests = skippedTestsOf(...Object.values(SUITES));
+
+    it.each(skippedTests)('marks %s as To Investigate', (name) => {
+      expect(one(name).item.issue).toEqual(
+        expect.objectContaining({ issueType: expect.stringMatching(/^ti/) }),
+      );
+    });
+
+    it.each(skippedTests)('sends no error log to %s', (name) => {
+      expect(errorsOf(one(name))).toEqual([]);
+    });
+  });
+
+  describe('hook failures', () => {
+    it.each(Object.entries(HOOK_ERRORS))(
+      'attaches the hook error to the test %s',
+      (name, start) => {
+        const errors = errorsOf(one(name));
+        expect(errors).toHaveLength(1);
+        expect(errors[0].message.startsWith(start)).toBe(true);
+      },
+    );
+
+    it.each(Object.entries(SUITE_ERRORS))(
+      'logs the hook error on the suite %s, which has no test to fail',
+      (name, start) => {
+        const errors = errorsOf(byName.get(name));
+        expect(errors).toHaveLength(1);
+        expect(errors[0].message.startsWith(start)).toBe(true);
+      },
+    );
+
+    it.each(['BeforeSuite hook', 'Before hook'])(
+      'logs no error on the suite %s, whose hook error went to a test',
+      (name) => {
+        expect(errorsOf(byName.get(name))).toEqual([]);
+      },
+    );
+
+    it.each(['before first', 'as first', 'as second'])(
+      'leaves the test %s, passed before the hook failed, without an error',
+      (name) => {
+        expect(errorsOf(one(name))).toEqual([]);
+        expect(one(name).item.status).toBe('PASSED');
       },
     );
   });

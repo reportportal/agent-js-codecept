@@ -36,6 +36,7 @@ export function resolveConfig(config: PluginConfig = {}): FullConfig {
     attributes: config.attributes ?? [],
     mode: config.mode ?? LAUNCH_MODES.DEFAULT,
     debug: config.debug ?? false,
+    skippedIsNotIssue: config.skippedIsNotIssue ?? false,
     rerun: config.rerun,
     rerunOf: config.rerunOf,
     restClientConfig: config.restClientConfig,

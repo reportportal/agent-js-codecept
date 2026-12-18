@@ -38,7 +38,13 @@ CI (`.github/workflows/CI-pipeline.yml`, Node 24): `npm install` → `npm audit 
 
 **Known traps**
 
-- `currentMetaSteps` is deep-cloned on purpose (CodeceptJS mutates steps); `startMetaSteps` diffs against it with `isEqualMetaStep`. Change only with tests.
+- CodeceptJS shares and mutates `MetaStep` objects between scheduling and execution: snapshot the chain in `onStepBegin` (`snapshotMetaSteps`). Reuse an open level only for the same object and the same key; never store state on `MetaStep` objects. Change only with tests.
+- `test.passed` / `test.failed` carry the first attempt; use `runningAttempt(test)` for the retry that runs.
+- Hook failures: 3.6 passes the Suite to `test.failed` / `test.after`; 3.7 fans out `test.failed` with `hookName` to every test, passed ones included.
+- Every item finish goes through `reportedTests`, so no item is finished twice.
+- `onSuiteBegin` must stay synchronous: `test.skipped` needs `suite.tempId`.
+- Runtime `this.skip()` is finished in `test.failed` (`test.pending`), not `test.skipped`.
+- `recorder.add` is a no-op when the recorder isn't running (`Feature.skip`): do that work synchronously.
 - Use `errorMessage(err)` for error text: CodeceptJS assertion errors may lack `stack`.
 - `attachScreenshot` reads `global.output_dir`.
 - Import the client via subpaths (`@reportportal/client-javascript/constants`, `/models`).
@@ -48,7 +54,7 @@ CI (`.github/workflows/CI-pipeline.yml`, Node 24): `npm install` → `npm audit 
 Users depend on these. Ask before changing any, and update `README.md` in the same change.
 
 - `src/index.ts` uses `export = plugin` so `require()` returns the factory (`export default` breaks loading; guarded by `__tests__/exports.test.js`).
-- Config resolves explicit value → `RP_*` env var → default; empty string = unset. Removed `token` / `projectName` / `launchName` aliases stay removed.
+- Config resolves explicit value → `RP_*` env var → default; empty string = unset. Options (including `skippedIsNotIssue`, no env var, default `false`) are part of the contract. Removed `token` / `projectName` / `launchName` aliases stay removed.
 - Public API (`README.md` → Public API): `addLog` arrow property on the plugin instance (`codeceptjs.container.plugins('reportportal')`) and the `reportportal.result` event.
 - `package.json`: `main: build/index.js`, `engines.node >=16`, `peerDependencies.codeceptjs >=3.6.0 <4`, scripts.
 
