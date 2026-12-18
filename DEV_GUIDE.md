@@ -59,7 +59,7 @@ onWorkersEnd → finishLaunch(hasFailed)        onEnd → skipped (launchId is s
 - **Output wrapping.** `onBegin` replaces `output.log/debug/error` with versions that also call `addLog` (TRACE / DEBUG / ERROR).
 - **`addLog` arrow property.** Stays bound when users take it off `codeceptjs.container.plugins('reportportal')`; logs to the current step, else the test.
 - **Screenshot helper at import.** `helper` is picked once at module load: the last loaded helper from `screenshotHelpers`. It is the only module-level state.
-- **State fields.** `rpClient`, `launchObj`, `suiteObj` / `testObj` / `stepObj`, `failedStep`, `launchStatus`, `currentMetaSteps` (deep clone).
+- **State fields.** `rpClient`, `launchObj`, `suiteObj` / `testObj` / `stepObj`, `failedStep`, `launchStatus`, `currentMetaSteps` (deep clone), `itemMetadata` (pending attributes and description keyed by `tempId`, read in `finishTestItem` calls).
 
 ### Prior art
 

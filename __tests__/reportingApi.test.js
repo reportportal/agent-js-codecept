@@ -101,23 +101,29 @@ describe('ReportingApi exported surface', () => {
     cleanupProcessListeners();
   });
 
-  test('is present on the plugin factory and exposes both methods', () => {
+  test('is present on the plugin factory and exposes all four methods', () => {
     const { mod } = loadFromSrc();
     expect(mod.ReportingApi).toBeDefined();
     expect(typeof mod.ReportingApi.addAttributes).toBe('function');
     expect(typeof mod.ReportingApi.setDescription).toBe('function');
+    expect(typeof mod.ReportingApi.addSuiteAttributes).toBe('function');
+    expect(typeof mod.ReportingApi.setSuiteDescription).toBe('function');
   });
 
-  test('forwards calls to PublicReportingAPI with the same args', () => {
+  test('forwards calls to PublicReportingAPI with a suite argument only for suite methods', () => {
     const { mod } = loadFromSrc();
     const PublicReportingAPI = require('@reportportal/client-javascript/publicReportingAPI');
     const addSpy = jest.spyOn(PublicReportingAPI, 'addAttributes');
     const descSpy = jest.spyOn(PublicReportingAPI, 'setDescription');
     const attrs = [{ key: 'env', value: 'ci' }];
-    mod.ReportingApi.addAttributes(attrs, 'Suite A');
-    mod.ReportingApi.setDescription('desc', 'Suite A');
-    expect(addSpy).toHaveBeenCalledWith(attrs, 'Suite A');
-    expect(descSpy).toHaveBeenCalledWith('desc', 'Suite A');
+    mod.ReportingApi.addAttributes(attrs);
+    mod.ReportingApi.setDescription('d');
+    expect(addSpy).toHaveBeenCalledWith(attrs);
+    expect(descSpy).toHaveBeenCalledWith('d');
+    mod.ReportingApi.addSuiteAttributes(attrs);
+    mod.ReportingApi.setSuiteDescription('d');
+    expect(addSpy).toHaveBeenCalledWith(attrs, expect.any(String));
+    expect(descSpy).toHaveBeenCalledWith('d', expect.any(String));
     addSpy.mockRestore();
     descSpy.mockRestore();
   });
@@ -172,21 +178,19 @@ describe('plugin listener registration on process', () => {
     expect(process.listenerCount(EVENTS.SET_DESCRIPTION)).toBe(baseline.set);
   });
 
-  test('onEnd clears leftover metadata so pool-mode reuse does not leak it', async () => {
+  test('suite call with no open suite is ignored', async () => {
     const impl = makeRpClientImpl();
     const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
+    const plugin = mod(validConfig);
     const rp = impl();
 
     await fire({ handlers }, 'event.all.before');
-    mod.ReportingApi.addAttributes([{ key: 'stale', value: '1' }], 'Checkout');
-    mod.ReportingApi.setDescription('stale desc', 'Checkout');
-    await fire({ handlers }, 'event.all.result');
+    mod.ReportingApi.addSuiteAttributes([{ key: 'stale', value: '1' }]);
+    mod.ReportingApi.setSuiteDescription('stale desc');
+    expect(plugin.itemMetadata.size).toBe(0);
 
-    await fire({ handlers }, 'event.all.before');
     const suite = { title: 'Checkout', tempId: undefined };
     await fire({ handlers }, 'event.suite.before', suite);
-    rp.finishTestItem.mockClear();
     await fire({ handlers }, 'event.suite.after', suite);
     const [, suitePayload] = rp.finishTestItem.mock.calls[0];
     expect(suitePayload.attributes).toBeUndefined();
@@ -250,8 +254,8 @@ describe('plugin buffers metadata keyed by tempId and merges into finishTestItem
     await fire({ handlers }, 'event.suite.before', suite);
     const test = { title: 'T1', tempId: undefined };
     await fire({ handlers }, 'event.test.before', test);
-    mod.ReportingApi.addAttributes([{ key: 's', value: 'x' }], 'Checkout');
-    mod.ReportingApi.setDescription('suite desc', 'Checkout');
+    mod.ReportingApi.addSuiteAttributes([{ key: 's', value: 'x' }]);
+    mod.ReportingApi.setSuiteDescription('suite desc');
     rp.finishTestItem.mockClear();
     await fire({ handlers }, 'event.test.passed', test);
     const testCall = rp.finishTestItem.mock.calls.find((c) => c[1].status === 'passed');
@@ -266,37 +270,100 @@ describe('plugin buffers metadata keyed by tempId and merges into finishTestItem
     expect(suitePayload.description).toBe('suite desc');
   });
 
-  test('suite whose title equals a test tempId keeps its metadata separate from the test', async () => {
+  test('suite methods target the open suite before any test starts', async () => {
     const impl = makeRpClientImpl();
     const { mod, handlers } = loadFromSrc(impl);
     mod(validConfig);
     const rp = impl();
     await fire({ handlers }, 'event.all.before');
-    // The loader numbers tempIds in order: suite → item-1, test → item-2.
-    const suite = { title: 'item-2', tempId: undefined };
+    const suite = { title: 'S', tempId: undefined };
     await fire({ handlers }, 'event.suite.before', suite);
-    const test = { title: 'T1', tempId: undefined };
-    await fire({ handlers }, 'event.test.before', test);
-    expect(test.tempId).toBe(suite.title);
-    mod.ReportingApi.addAttributes([{ key: 'test', value: '1' }]);
-    mod.ReportingApi.setDescription('test desc');
-    mod.ReportingApi.addAttributes([{ key: 'suite', value: '1' }], 'item-2');
-    mod.ReportingApi.setDescription('suite desc', 'item-2');
-    rp.finishTestItem.mockClear();
-
-    await fire({ handlers }, 'event.test.passed', test);
+    mod.ReportingApi.setSuiteDescription('s');
     await fire({ handlers }, 'event.suite.after', suite);
+    const [, suitePayload] = rp.finishTestItem.mock.calls[0];
+    expect(suitePayload.description).toBe('s');
+  });
 
-    const [[, testPayload], [, suitePayload]] = rp.finishTestItem.mock.calls;
-    expect(testPayload).toEqual(
-      expect.objectContaining({
-        status: 'passed',
-        attributes: [{ key: 'test', value: '1' }],
-        description: 'test desc',
-      }),
-    );
-    expect(suitePayload.attributes).toEqual([{ key: 'suite', value: '1' }]);
-    expect(suitePayload.description).toBe('suite desc');
+  test('raw PublicReportingAPI call with any suite name targets the open suite', async () => {
+    const impl = makeRpClientImpl();
+    const { mod, handlers } = loadFromSrc(impl);
+    mod(validConfig);
+    const rp = impl();
+    await fire({ handlers }, 'event.all.before');
+    const suite = { title: 'S', tempId: undefined };
+    await fire({ handlers }, 'event.suite.before', suite);
+    process.emit(EVENTS.SET_DESCRIPTION, { text: 'x', suite: 'Some Other Name' });
+    await fire({ handlers }, 'event.suite.after', suite);
+    const [, suitePayload] = rp.finishTestItem.mock.calls[0];
+    expect(suitePayload.description).toBe('x');
+  });
+
+  test('suite metadata does not leak into the next suite', async () => {
+    const impl = makeRpClientImpl();
+    const { mod, handlers } = loadFromSrc(impl);
+    const plugin = mod(validConfig);
+    const rp = impl();
+    await fire({ handlers }, 'event.all.before');
+    const suite1 = { title: 'S1', tempId: undefined };
+    await fire({ handlers }, 'event.suite.before', suite1);
+    await fire({ handlers }, 'event.suite.after', suite1);
+    mod.ReportingApi.addSuiteAttributes([{ key: 'late' }]);
+    expect(plugin.itemMetadata.has(suite1.tempId)).toBe(false);
+
+    const suite2 = { title: 'S2', tempId: undefined };
+    await fire({ handlers }, 'event.suite.before', suite2);
+    await fire({ handlers }, 'event.suite.after', suite2);
+    const [, suitePayload] = rp.finishTestItem.mock.calls[1];
+    expect(suitePayload.attributes).toBeUndefined();
+  });
+
+  test('test calls after test.passed are ignored (After hook)', async () => {
+    const impl = makeRpClientImpl();
+    const { mod, handlers } = loadFromSrc(impl);
+    const plugin = mod(validConfig);
+    const rp = impl();
+    await fire({ handlers }, 'event.all.before');
+    await fire({ handlers }, 'event.suite.before', { title: 'S', tempId: undefined });
+    const testA = { title: 'A', tempId: undefined };
+    await fire({ handlers }, 'event.test.before', testA);
+    await fire({ handlers }, 'event.test.passed', testA);
+    mod.ReportingApi.addAttributes([{ key: 'late' }]);
+    await fire({ handlers }, 'event.test.after', testA);
+    expect(plugin.itemMetadata.has(testA.tempId)).toBe(false);
+
+    const testB = { title: 'B', tempId: undefined };
+    await fire({ handlers }, 'event.test.before', testB);
+    await fire({ handlers }, 'event.test.passed', testB);
+    const [[, payloadA], [, payloadB]] = rp.finishTestItem.mock.calls;
+    expect(payloadA.attributes).toBeUndefined();
+    expect(payloadB.attributes).toBeUndefined();
+  });
+
+  test('test calls after test.failed are ignored even while the error log upload is pending', async () => {
+    let resolveUpload;
+    const uploadPromise = new Promise((resolve) => {
+      resolveUpload = resolve;
+    });
+    const impl = makeRpClientImpl();
+    const { mod, handlers } = loadFromSrc(impl);
+    const plugin = mod(validConfig);
+    const rp = impl();
+    rp.sendLog.mockReturnValueOnce({ promise: uploadPromise });
+    await fire({ handlers }, 'event.all.before');
+    await fire({ handlers }, 'event.suite.before', { title: 'S', tempId: undefined });
+    const testA = { title: 'A', tempId: undefined };
+    await fire({ handlers }, 'event.test.before', testA);
+    mod.ReportingApi.addAttributes([{ key: 'test', value: 'A' }]);
+
+    const failPromise = fire({ handlers }, 'event.test.failed', testA, new Error('boom'));
+    mod.ReportingApi.addAttributes([{ key: 'late' }]);
+    resolveUpload({});
+    await failPromise;
+    await fire({ handlers }, 'event.test.after', testA);
+
+    const [, payload] = rp.finishTestItem.mock.calls[0];
+    expect(payload.attributes).toEqual([{ key: 'test', value: 'A' }]);
+    expect(plugin.itemMetadata.has(testA.tempId)).toBe(false);
   });
 
   test('event without a suite arg routes to the current test (step / nested meta-step)', async () => {
@@ -412,10 +479,9 @@ describe('plugin buffers metadata keyed by tempId and merges into finishTestItem
     await fire(ctx1, 'event.test.passed', testOnWorker1);
     const [, payload] = rp1.finishTestItem.mock.calls[0];
     expect(payload.attributes).toEqual([{ key: 'w1', value: 'x' }]);
+    await fire(ctx1, 'event.all.result');
 
     // Simulate a second worker process by resetting modules and loading a fresh plugin.
-    // In real `run-workers`, each worker has its own process and its own listeners;
-    // nothing from worker 1 leaks because `jest.resetModules` clears state.
     const impl2 = makeRpClientImpl();
     const ctx2 = loadFromSrc(impl2);
     ctx2.mod(validConfig);
@@ -488,13 +554,15 @@ describe('secondary entry point ./reportingApi does not load the plugin', () => 
     cleanupProcessListeners();
   });
 
-  test('requiring ../src/reportingApi without global.codeceptjs works and exposes both methods', () => {
+  test('requiring ../src/reportingApi without global.codeceptjs works and exposes all four methods', () => {
     jest.resetModules();
     expect(global.codeceptjs).toBeUndefined();
     const reportingApi = require('../src/reportingApi');
     expect(reportingApi.ReportingApi).toBeDefined();
     expect(typeof reportingApi.ReportingApi.addAttributes).toBe('function');
     expect(typeof reportingApi.ReportingApi.setDescription).toBe('function');
+    expect(typeof reportingApi.ReportingApi.addSuiteAttributes).toBe('function');
+    expect(typeof reportingApi.ReportingApi.setSuiteDescription).toBe('function');
   });
 
   test('requiring ../src without global.codeceptjs throws (proves the two entry points are independent)', () => {

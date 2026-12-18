@@ -79,7 +79,7 @@ class ReportPortalPlugin extends BaseReporter {
 
   private currentMetaSteps: RpStep[] = [];
 
-  // Keys are `${TEST_ITEM_TYPES}:${id}`: test tempId for tests, title for suites.
+  // Keyed by test item tempId (tests and suites).
   private itemMetadata = new Map<string, ItemMetadata>();
 
   constructor(config: PluginConfig) {
@@ -219,6 +219,9 @@ class ReportPortalPlugin extends BaseReporter {
       retriedTempId = test.ctx.test.tempId;
     }
 
+    const testTempId = test.tempId ? retriedTempId || test.tempId : undefined;
+    const metadata = testTempId ? this.consumeItemMetadata(testTempId) : {};
+
     if (failedStep && failedStep.tempId) {
       debug('Attaching screenshot & error to failed step');
 
@@ -235,8 +238,7 @@ class ReportPortalPlugin extends BaseReporter {
       ).promise;
     }
 
-    if (!test.tempId) return;
-    const testTempId = retriedTempId ? retriedTempId : test.tempId;
+    if (!testTempId) return;
 
     debug(`${testTempId}: Test '${test.title}' failed.`);
 
@@ -251,7 +253,7 @@ class ReportPortalPlugin extends BaseReporter {
       endTime: test.endTime || this.rpClient.helpers.now(),
       status: STATUSES.FAILED,
       message,
-      ...this.consumeItemMetadata(TEST_ITEM_TYPES.TEST, testTempId),
+      ...metadata,
     } as FinishTestItemOptions);
   }
 
@@ -261,7 +263,7 @@ class ReportPortalPlugin extends BaseReporter {
     this.rpClient.finishTestItem(testTempId, {
       endTime: test.endTime || this.rpClient.helpers.now(),
       status: STATUSES.PASSED,
-      ...this.consumeItemMetadata(TEST_ITEM_TYPES.TEST, testTempId),
+      ...this.consumeItemMetadata(testTempId),
     });
   }
 
@@ -270,6 +272,7 @@ class ReportPortalPlugin extends BaseReporter {
       debug(`closing ${this.currentMetaSteps.length} metasteps for failed test`);
       if (this.failedStep) await this.finishStep(this.failedStep);
       await Promise.all(this.currentMetaSteps.reverse().map((m) => this.finishStep(m)));
+      if (this.testObj) this.itemMetadata.delete(this.testObj.tempId);
       this.stepObj = null;
       this.testObj = null;
     });
@@ -278,11 +281,14 @@ class ReportPortalPlugin extends BaseReporter {
   onSuiteEnd(suite: RpSuite) {
     recorder.add(async () => {
       debug(`${suite.tempId}: Suite '${suite.title}' finished.`);
-      // No status: ReportPortal derives it from the children.
-      return this.rpClient.finishTestItem(suite.tempId as string, {
+      const suiteTempId = suite.tempId as string;
+      const result = this.rpClient.finishTestItem(suiteTempId, {
+        // No status: ReportPortal derives it from the children.
         endTime: suite.endTime || this.rpClient.helpers.now(),
-        ...this.consumeItemMetadata(TEST_ITEM_TYPES.SUITE, suite.title),
+        ...this.consumeItemMetadata(suiteTempId),
       });
+      this.suiteObj = null;
+      return result;
     });
   }
 
@@ -292,11 +298,6 @@ class ReportPortalPlugin extends BaseReporter {
       if (!this.config.launchId) await this.finishLaunch();
     } finally {
       this.removeReportingApiListeners();
-      // Test entries stay: a failed test may still be awaiting its screenshot upload.
-      const suitePrefix = metadataKey(TEST_ITEM_TYPES.SUITE, '');
-      for (const key of this.itemMetadata.keys()) {
-        if (key.startsWith(suitePrefix)) this.itemMetadata.delete(key);
-      }
     }
   }
 
@@ -471,7 +472,7 @@ class ReportPortalPlugin extends BaseReporter {
 
       const targetMetadata = this.getOrCreateTargetMetadata(payload.suite);
       if (!targetMetadata) {
-        debug('rp:addAttributes ignored: no open test');
+        debug('rp:addAttributes ignored: no open test or suite');
         return;
       }
 
@@ -490,7 +491,7 @@ class ReportPortalPlugin extends BaseReporter {
 
       const targetMetadata = this.getOrCreateTargetMetadata(payload.suite);
       if (!targetMetadata) {
-        debug('rp:setDescription ignored: no open test');
+        debug('rp:setDescription ignored: no open test or suite');
         return;
       }
 
@@ -500,34 +501,23 @@ class ReportPortalPlugin extends BaseReporter {
     }
   };
 
-  private getOrCreateTargetMetadata(suiteTitle?: string): ItemMetadata | null {
-    const testTempId = this.testObj?.tempId;
-    let key: string;
-    if (suiteTitle) {
-      key = metadataKey(TEST_ITEM_TYPES.SUITE, suiteTitle);
-    } else if (testTempId) {
-      key = metadataKey(TEST_ITEM_TYPES.TEST, testTempId);
-    } else {
-      return null;
-    }
+  private getOrCreateTargetMetadata(suite?: string): ItemMetadata | null {
+    const tempId = suite ? this.suiteObj?.tempId : this.testObj?.tempId;
+    if (!tempId) return null;
 
-    let metadata = this.itemMetadata.get(key);
+    let metadata = this.itemMetadata.get(tempId);
     if (!metadata) {
       metadata = { attributes: [] };
-      this.itemMetadata.set(key, metadata);
+      this.itemMetadata.set(tempId, metadata);
     }
     return metadata;
   }
 
-  private consumeItemMetadata(
-    itemType: TEST_ITEM_TYPES,
-    itemId: string,
-  ): Partial<FinishTestItemOptions> {
-    const key = metadataKey(itemType, itemId);
-    const metadata = this.itemMetadata.get(key);
+  private consumeItemMetadata(tempId: string): Partial<FinishTestItemOptions> {
+    const metadata = this.itemMetadata.get(tempId);
     if (!metadata) return {};
 
-    this.itemMetadata.delete(key);
+    this.itemMetadata.delete(tempId);
 
     const finishOptions: Partial<FinishTestItemOptions> = {};
     if (metadata.attributes.length) {
@@ -538,10 +528,6 @@ class ReportPortalPlugin extends BaseReporter {
     }
     return finishOptions;
   }
-}
-
-function metadataKey(itemType: TEST_ITEM_TYPES, itemId: string): string {
-  return `${itemType}:${itemId}`;
 }
 
 function plugin(config: PluginConfig): ReportPortalPlugin {

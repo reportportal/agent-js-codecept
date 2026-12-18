@@ -150,7 +150,7 @@ See [`sendLog` method of ReportPortal JavaScript Client](https://github.com/repo
 
 ### ReportingApi
 
-Attach attributes and a description to the current test from inside the test body:
+`addAttributes` and `setDescription` apply to the running test. Call them in the `Scenario` body or a `Before` hook. The plugin ignores calls in `After` hooks because it has already reported the test as finished.
 
 ```js
 const { ReportingApi } = require('@reportportal/agent-js-codecept');
@@ -162,14 +162,18 @@ Scenario('user logs in', async ({ I }) => {
 });
 ```
 
-Pass a suite name as the second argument to apply the data to that suite instead of the current test:
+`addSuiteAttributes` and `setSuiteDescription` apply to the running suite. Call them from any test or hook in that suite, including `BeforeSuite` and `AfterSuite`.
 
 ```js
-ReportingApi.addAttributes([{ key: 'team', value: 'checkout' }], 'Checkout suite');
-ReportingApi.setDescription('All checkout flows.', 'Checkout suite');
+BeforeSuite(() => {
+  ReportingApi.addSuiteAttributes([{ key: 'team', value: 'checkout' }]);
+  ReportingApi.setSuiteDescription('All checkout flows.');
+});
 ```
 
-Multiple `addAttributes` calls on the same item append; multiple `setDescription` calls — the last one wins.
+For both tests and suites, repeated calls append attributes. The last description wins.
+
+`run-workers` splits work by test by default. Each worker reports its own copy of a suite, so suite metadata applies only to the copy in the worker that made the call. Use `--suites` to keep each suite in one worker.
 
 > **Importing from a helper file.** Requiring `@reportportal/agent-js-codecept` from the package root loads the CodeceptJS plugin module, which reads `codeceptjs` globals at load time. If you need `ReportingApi` from a file that runs **before** CodeceptJS boots (for example a top-level test helper), use the subpath entry that does not pull in the plugin:
 >
@@ -179,7 +183,7 @@ Multiple `addAttributes` calls on the same item append; multiple `setDescription
 >
 > Inside a test body (where CodeceptJS globals already exist) either import works.
 
-Supported methods in this release: `addAttributes`, `setDescription`.
+Supported methods in this release: `addAttributes`, `setDescription`, `addSuiteAttributes`, `setSuiteDescription`.
 
 ### Get Report URL
 
