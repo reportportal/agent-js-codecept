@@ -79,9 +79,8 @@ class ReportPortalPlugin extends BaseReporter {
 
   private currentMetaSteps: RpStep[] = [];
 
-  private testMetadata = new Map<string, ItemMetadata>();
-
-  private suiteMetadata = new Map<string, ItemMetadata>();
+  // Keys are `${TEST_ITEM_TYPES}:${id}`: test tempId for tests, title for suites.
+  private itemMetadata = new Map<string, ItemMetadata>();
 
   constructor(config: PluginConfig) {
     const fullConfig = resolveConfig(config);
@@ -293,7 +292,11 @@ class ReportPortalPlugin extends BaseReporter {
       if (!this.config.launchId) await this.finishLaunch();
     } finally {
       this.removeReportingApiListeners();
-      this.suiteMetadata.clear();
+      // Test entries stay: a failed test may still be awaiting its screenshot upload.
+      const suitePrefix = metadataKey(TEST_ITEM_TYPES.SUITE, '');
+      for (const key of this.itemMetadata.keys()) {
+        if (key.startsWith(suitePrefix)) this.itemMetadata.delete(key);
+      }
     }
   }
 
@@ -498,27 +501,33 @@ class ReportPortalPlugin extends BaseReporter {
   };
 
   private getOrCreateTargetMetadata(suiteTitle?: string): ItemMetadata | null {
-    const metadataMap = suiteTitle ? this.suiteMetadata : this.testMetadata;
-    const itemKey = suiteTitle || this.testObj?.tempId;
-    if (!itemKey) return null;
+    const testTempId = this.testObj?.tempId;
+    let key: string;
+    if (suiteTitle) {
+      key = metadataKey(TEST_ITEM_TYPES.SUITE, suiteTitle);
+    } else if (testTempId) {
+      key = metadataKey(TEST_ITEM_TYPES.TEST, testTempId);
+    } else {
+      return null;
+    }
 
-    let metadata = metadataMap.get(itemKey);
+    let metadata = this.itemMetadata.get(key);
     if (!metadata) {
       metadata = { attributes: [] };
-      metadataMap.set(itemKey, metadata);
+      this.itemMetadata.set(key, metadata);
     }
     return metadata;
   }
 
   private consumeItemMetadata(
     itemType: TEST_ITEM_TYPES,
-    itemKey: string,
+    itemId: string,
   ): Partial<FinishTestItemOptions> {
-    const metadataMap = itemType === TEST_ITEM_TYPES.SUITE ? this.suiteMetadata : this.testMetadata;
-    const metadata = metadataMap.get(itemKey);
+    const key = metadataKey(itemType, itemId);
+    const metadata = this.itemMetadata.get(key);
     if (!metadata) return {};
 
-    metadataMap.delete(itemKey);
+    this.itemMetadata.delete(key);
 
     const finishOptions: Partial<FinishTestItemOptions> = {};
     if (metadata.attributes.length) {
@@ -529,6 +538,10 @@ class ReportPortalPlugin extends BaseReporter {
     }
     return finishOptions;
   }
+}
+
+function metadataKey(itemType: TEST_ITEM_TYPES, itemId: string): string {
+  return `${itemType}:${itemId}`;
 }
 
 function plugin(config: PluginConfig): ReportPortalPlugin {

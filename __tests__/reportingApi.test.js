@@ -266,6 +266,39 @@ describe('plugin buffers metadata keyed by tempId and merges into finishTestItem
     expect(suitePayload.description).toBe('suite desc');
   });
 
+  test('suite whose title equals a test tempId keeps its metadata separate from the test', async () => {
+    const impl = makeRpClientImpl();
+    const { mod, handlers } = loadFromSrc(impl);
+    mod(validConfig);
+    const rp = impl();
+    await fire({ handlers }, 'event.all.before');
+    // The loader numbers tempIds in order: suite → item-1, test → item-2.
+    const suite = { title: 'item-2', tempId: undefined };
+    await fire({ handlers }, 'event.suite.before', suite);
+    const test = { title: 'T1', tempId: undefined };
+    await fire({ handlers }, 'event.test.before', test);
+    expect(test.tempId).toBe(suite.title);
+    mod.ReportingApi.addAttributes([{ key: 'test', value: '1' }]);
+    mod.ReportingApi.setDescription('test desc');
+    mod.ReportingApi.addAttributes([{ key: 'suite', value: '1' }], 'item-2');
+    mod.ReportingApi.setDescription('suite desc', 'item-2');
+    rp.finishTestItem.mockClear();
+
+    await fire({ handlers }, 'event.test.passed', test);
+    await fire({ handlers }, 'event.suite.after', suite);
+
+    const [[, testPayload], [, suitePayload]] = rp.finishTestItem.mock.calls;
+    expect(testPayload).toEqual(
+      expect.objectContaining({
+        status: 'passed',
+        attributes: [{ key: 'test', value: '1' }],
+        description: 'test desc',
+      }),
+    );
+    expect(suitePayload.attributes).toEqual([{ key: 'suite', value: '1' }]);
+    expect(suitePayload.description).toBe('suite desc');
+  });
+
   test('event without a suite arg routes to the current test (step / nested meta-step)', async () => {
     const impl = makeRpClientImpl();
     const { mod, handlers } = loadFromSrc(impl);
