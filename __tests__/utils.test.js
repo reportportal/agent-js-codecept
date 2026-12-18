@@ -12,7 +12,7 @@ const { STATUSES } = require('@reportportal/client-javascript/constants');
 const {
   iterateMetaSteps,
   metaStepsToArray,
-  isEqualMetaStep,
+  snapshotMetaSteps,
   rpStatus,
   errorMessage,
   workersFailed,
@@ -98,7 +98,6 @@ function makeMetaStep(overrides) {
     name: 'noop',
     args: [],
     metaStep: undefined,
-    tempId: undefined,
     ...overrides,
   };
 }
@@ -154,7 +153,7 @@ describe('iterateMetaSteps', () => {
     const visited = [];
     iterateMetaSteps(step, (s) => visited.push(s.name));
     // Deepest meta-step first, then the step itself (preserves the
-    // ordering the plugin relies on when diffing against currentMetaSteps).
+    // ordering the plugin relies on when diffing against its open meta-steps).
     expect(visited).toEqual(['inner', 'outer', 'step']);
   });
 });
@@ -182,8 +181,7 @@ describe('metaStepsToArray', () => {
 
     const result = metaStepsToArray(step);
     expect(result.map((s) => s.name)).toEqual(['inner', 'outer', 'step']);
-    // Preserves object identity — the plugin reads `tempId` off the same
-    // instance after startTestItem writes it.
+    // Preserves object identity — the plugin compares open meta-steps by reference.
     expect(result[0]).toBe(inner);
     expect(result[1]).toBe(outer);
     expect(result[2]).toBe(step);
@@ -198,56 +196,57 @@ describe('metaStepsToArray', () => {
   });
 });
 
-describe('isEqualMetaStep', () => {
-  test('two undefined values are considered equal', () => {
-    expect(isEqualMetaStep(undefined, undefined)).toBe(true);
+describe('snapshotMetaSteps', () => {
+  const metaStep = (overrides) =>
+    makeMetaStep({
+      toString() {
+        return `${this.actor} ${this.name} ${this.args.join(' ')}`.trim();
+      },
+      ...overrides,
+    });
+
+  test('returns an empty array without a meta-step', () => {
+    expect(snapshotMetaSteps(undefined)).toEqual([]);
   });
 
-  test('one undefined value is never equal to a defined meta-step', () => {
-    const step = makeMetaStep({ name: 'defined' });
-    expect(isEqualMetaStep(undefined, step)).toBe(false);
-    expect(isEqualMetaStep(step, undefined)).toBe(false);
+  test('snapshots every level outermost first, keeping object identity', () => {
+    const outer = metaStep({ actor: 'Section', name: 'A' });
+    const inner = metaStep({ actor: 'loginPage', name: 'open', args: ['a'], metaStep: outer });
+
+    const snapshot = snapshotMetaSteps(inner);
+
+    expect(snapshot.map((level) => level.ref)).toEqual([outer, inner]);
+    expect(snapshot.map((level) => level.title)).toEqual(['Section A', 'loginPage open a']);
   });
 
-  test('two meta-steps with identical actor, name and args are equal', () => {
-    const a = makeMetaStep({ actor: 'I', name: 'click', args: ['Login'] });
-    const b = makeMetaStep({ actor: 'I', name: 'click', args: ['Login'] });
-    expect(isEqualMetaStep(a, b)).toBe(true);
+  test('is not affected by later mutation of the meta-step', () => {
+    const shared = metaStep({ actor: 'I', name: 'login', args: ['u'] });
+
+    const [first] = snapshotMetaSteps(shared);
+    shared.args = ['v'];
+    const [second] = snapshotMetaSteps(shared);
+
+    expect(first).toMatchObject({ key: 'I|login|u', title: 'I login u' });
+    expect(second).toMatchObject({ key: 'I|login|v', title: 'I login v' });
   });
 
-  test('different actor makes meta-steps unequal', () => {
-    const a = makeMetaStep({ actor: 'I', name: 'click', args: ['Login'] });
-    const b = makeMetaStep({ actor: 'Guest', name: 'click', args: ['Login'] });
-    expect(isEqualMetaStep(a, b)).toBe(false);
-  });
+  test('keys differ by actor, name and args, and treat missing args as empty', () => {
+    const key = (overrides) => snapshotMetaSteps(metaStep(overrides))[0].key;
 
-  test('different name makes meta-steps unequal', () => {
-    const a = makeMetaStep({ actor: 'I', name: 'click', args: ['Login'] });
-    const b = makeMetaStep({ actor: 'I', name: 'fillField', args: ['Login'] });
-    expect(isEqualMetaStep(a, b)).toBe(false);
-  });
-
-  test('different args make meta-steps unequal', () => {
-    const a = makeMetaStep({ actor: 'I', name: 'click', args: ['Login'] });
-    const b = makeMetaStep({ actor: 'I', name: 'click', args: ['Logout'] });
-    expect(isEqualMetaStep(a, b)).toBe(false);
-  });
-
-  test('missing args on both sides are treated as equal (coerced to empty array)', () => {
-    const a = makeMetaStep({ actor: 'I', name: 'click', args: undefined });
-    const b = makeMetaStep({ actor: 'I', name: 'click', args: undefined });
-    expect(isEqualMetaStep(a, b)).toBe(true);
-  });
-
-  test('empty args equal missing args', () => {
-    const a = makeMetaStep({ actor: 'I', name: 'click', args: [] });
-    const b = makeMetaStep({ actor: 'I', name: 'click', args: undefined });
-    expect(isEqualMetaStep(a, b)).toBe(true);
-  });
-
-  test('args are compared as a joined string — order matters', () => {
-    const a = makeMetaStep({ actor: 'I', name: 'send', args: ['a', 'b'] });
-    const b = makeMetaStep({ actor: 'I', name: 'send', args: ['b', 'a'] });
-    expect(isEqualMetaStep(a, b)).toBe(false);
+    expect(key({ actor: 'I', name: 'click', args: ['a'] })).toBe(
+      key({ actor: 'I', name: 'click', args: ['a'] }),
+    );
+    expect(key({ actor: 'I', name: 'click', args: ['a'] })).not.toBe(
+      key({ actor: 'Guest', name: 'click', args: ['a'] }),
+    );
+    expect(key({ actor: 'I', name: 'click', args: ['a'] })).not.toBe(
+      key({ actor: 'I', name: 'tap', args: ['a'] }),
+    );
+    expect(key({ actor: 'I', name: 'click', args: ['a'] })).not.toBe(
+      key({ actor: 'I', name: 'click', args: ['b'] }),
+    );
+    expect(key({ actor: 'I', name: 'click', args: [] })).toBe(
+      key({ actor: 'I', name: 'click', args: undefined, toString: () => 'I click' }),
+    );
   });
 });

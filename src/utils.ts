@@ -1,5 +1,5 @@
 import { STATUSES } from '@reportportal/client-javascript/constants';
-import type { RpStep, RpTest, CodeceptError, WorkersResult } from './models';
+import type { RpStep, RpTest, CodeceptError, WorkersResult, MetaStepSnapshot } from './models';
 
 export function iterateMetaSteps(
   step: RpStep | null | undefined,
@@ -15,17 +15,12 @@ export function metaStepsToArray(step: RpStep | null | undefined): RpStep[] {
   return metaSteps;
 }
 
-export function isEqualMetaStep(
-  metastep1: RpStep | undefined,
-  metastep2: RpStep | undefined,
-): boolean {
-  if (!metastep1 && !metastep2) return true;
-  if (!metastep1 || !metastep2) return false;
-  return (
-    metastep1.actor === metastep2.actor &&
-    metastep1.name === metastep2.name &&
-    (metastep1.args || []).join(',') === (metastep2.args || []).join(',')
-  );
+export function snapshotMetaSteps(step: RpStep | null | undefined): MetaStepSnapshot[] {
+  return metaStepsToArray(step).map((metaStep) => ({
+    ref: metaStep,
+    key: [metaStep.actor, metaStep.name, (metaStep.args || []).join(',')].join('|'),
+    title: metaStep.toString(),
+  }));
 }
 
 export function errorMessage(err: CodeceptError): string {

@@ -2,12 +2,15 @@
 // `getRun()` returns `{ launch, items, logs }` once the spec's beforeAll is done.
 const { getAttachment } = require('../support/rpApi');
 const { buildTree, normalize, toComparable, flatten, findByName } = require('../support/tree');
-const { SUITES, FAILED_STEPS, LOGS, ATTACHMENT, SECRET } = require('./expected');
-
-const withoutChild = (node, name) => ({
-  ...node,
-  children: node.children.filter((child) => child.name !== name),
-});
+const {
+  IS_CODECEPTJS_3_6,
+  REPEATED_AS_TWO_META_STEPS,
+  SUITES,
+  FAILED_STEPS,
+  LOGS,
+  ATTACHMENT,
+  SECRET,
+} = require('./expected');
 
 const logsOf = (node, message) => node.logs.filter((log) => log.message === message);
 
@@ -45,35 +48,21 @@ function describeLaunchContent(getRun) {
   );
 
   describe('Page objects', () => {
-    it('reports page object methods and sections as meta-steps', () => {
-      const actual = withoutChild(normalize(byName.get('Page objects')), 'repeated');
-      const expected = withoutChild(SUITES['Page objects'], 'repeated');
-      expect(toComparable(actual)).toEqual(toComparable(expected));
+    it('reports page object methods, custom steps and sections as meta-steps', () => {
+      const actual = normalize(byName.get('Page objects'));
+      expect(toComparable(actual)).toEqual(toComparable(SUITES['Page objects']));
     });
 
-    it('reports every step of repeated calls under the page object meta-step', () => {
-      const repeated = normalize(one('repeated'));
-      expect(repeated.status).toBe('PASSED');
-      for (const child of repeated.children) {
-        expect(child).toMatchObject({
-          name: 'On filesPage: check config',
-          status: 'PASSED',
-          hasStats: false,
-        });
-      }
-      const steps = repeated.children.flatMap((child) => child.children.map((s) => s.name));
-      const once = SUITES['Page objects'].children
-        .find((test) => test.name === 'repeated')
-        .children[0].children.map((s) => s.name);
-      expect(steps.sort()).toEqual([...once, ...once].sort());
-    });
-
-    // Known agent behavior: startMetaSteps reuses a meta-step equal by actor, name and
-    // args, so two consecutive identical calls are merged into one meta-step.
-    it.failing('reports two consecutive calls of the same method as two meta-steps', () => {
-      const expected = SUITES['Page objects'].children.find((test) => test.name === 'repeated');
-      expect(toComparable(normalize(one('repeated')))).toEqual(toComparable(expected));
-    });
+    // Known CodeceptJS 3.6 limitation: one MetaStep object serves every call of a page object
+    // method, so two identical consecutive calls cannot be told apart.
+    (IS_CODECEPTJS_3_6 ? it.failing : it)(
+      'reports two consecutive calls of the same method as two meta-steps',
+      () => {
+        expect(toComparable(normalize(one('repeated')))).toEqual(
+          toComparable(REPEATED_AS_TWO_META_STEPS),
+        );
+      },
+    );
   });
 
   describe('failure logs', () => {

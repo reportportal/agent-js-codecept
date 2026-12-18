@@ -1,4 +1,5 @@
 /// <reference types="codeceptjs" />
+import type { STATUSES } from '@reportportal/client-javascript/constants';
 import type { Attribute, ReportPortalConfig } from '@reportportal/client-javascript/models';
 
 export interface AddAttributesPayload {
@@ -45,6 +46,19 @@ export interface RpStep extends CodeceptJS.Step {
   tempId?: string;
   startTime?: number;
   endTime?: number;
+}
+
+// A MetaStep level as seen at step.before.
+export interface MetaStepSnapshot {
+  ref: RpStep;
+  // actor|name|raw args: compared only, never reported (args may hold secrets).
+  key: string;
+  title: string;
+}
+
+export interface OpenMetaStep extends MetaStepSnapshot {
+  tempId?: string;
+  status?: STATUSES;
 }
 
 // workers.result payload: a Result on CodeceptJS 3.7, `{ suites, tests: { passed, failed, skipped } }` on 3.6.

@@ -30,6 +30,11 @@ const inRoot = step('I am in path "."');
 const seeConfig = step('I see file "codecept.conf.js"');
 const checkConfigSteps = [inRoot, seeConfig, step('I see file "package.json"')];
 const checkConfig = () => metaStep('On filesPage: check config', checkConfigSteps);
+const fileSteps = (name) => [inRoot, step(`I see file "${name}"`)];
+const checkFile = (name) => metaStep(`On filesPage: check file "${name}"`, fileSteps(name));
+const seeProjectFile = (name) => metaStep(`I see project file "${name}"`, fileSteps(name));
+
+const REPEATED_AS_TWO_META_STEPS = test('repeated', [checkConfig(), checkConfig()]);
 
 const SECRET = 's3cr3t-e2e';
 
@@ -87,7 +92,7 @@ const SUITES = {
 
   'Page objects': suite('Page objects', [
     test('one level', [checkConfig()]),
-    // CodeceptJS 3.7 itself drops the inner page object: the steps get only the outer meta-step.
+    // CodeceptJS itself drops the inner page object: the steps get only the outer meta-step.
     test('nested pages', [
       metaStep('On projectPage: verify', [
         ...checkConfigSteps,
@@ -100,7 +105,19 @@ const SUITES = {
         ? [checkConfig(), step('I see file "jest.config.js"')]
         : [metaStep('Checks', [checkConfig(), step('I see file "jest.config.js"')])],
     ),
-    test('repeated', [checkConfig(), checkConfig()]),
+    // CodeceptJS 3.6 shares one MetaStep per page object method: identical consecutive calls
+    // cannot be told apart and are merged.
+    IS_CODECEPTJS_3_6
+      ? test('repeated', [
+          metaStep('On filesPage: check config', [...checkConfigSteps, ...checkConfigSteps]),
+        ])
+      : REPEATED_AS_TWO_META_STEPS,
+    test('different args', [
+      checkFile('codecept.conf.js'),
+      checkFile('package.json'),
+      checkFile('codecept.conf.js'),
+    ]),
+    test('custom steps', [seeProjectFile('codecept.conf.js'), seeProjectFile('package.json')]),
   ]),
 
   Retries: suite(
@@ -123,10 +140,11 @@ const SUITES = {
   ]),
 };
 
-const STATISTICS = { total: 12, passed: 9, failed: 3 };
+const STATISTICS = { total: 14, passed: 11, failed: 3 };
 
 module.exports = {
   IS_CODECEPTJS_3_6,
+  REPEATED_AS_TWO_META_STEPS,
   step,
   metaStep,
   test,

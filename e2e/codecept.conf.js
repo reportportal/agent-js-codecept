@@ -15,6 +15,7 @@ exports.config = {
     FileSystem: {},
   },
   include: {
+    I: './steps_file.js',
     filesPage: './pages/files.js',
     projectPage: './pages/project.js',
   },

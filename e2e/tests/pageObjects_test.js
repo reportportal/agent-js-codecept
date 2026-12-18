@@ -10,7 +10,7 @@ Scenario('one level', () => {
   filesPage.checkConfig();
 });
 
-// CodeceptJS 3.7 keeps only the outermost page object as the step's meta-step.
+// CodeceptJS (3.6 and 3.7) keeps only the outermost page object as the step's meta-step.
 Scenario('nested pages', () => {
   projectPage.verify();
 });
@@ -27,4 +27,17 @@ Scenario('section', ({ I }) => {
 Scenario('repeated', () => {
   filesPage.checkConfig();
   filesPage.checkConfig();
+});
+
+// CodeceptJS 3.6 reuses one MetaStep for every call of a page object method and
+// overwrites its args on each call.
+Scenario('different args', () => {
+  filesPage.checkFile('codecept.conf.js');
+  filesPage.checkFile('package.json');
+  filesPage.checkFile('codecept.conf.js');
+});
+
+Scenario('custom steps', ({ I }) => {
+  I.seeProjectFile('codecept.conf.js');
+  I.seeProjectFile('package.json');
 });

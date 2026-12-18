@@ -1,7 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import createDebug from 'debug';
-import deepClone from 'lodash.clonedeep';
 import RPClient from '@reportportal/client-javascript';
 import {
   STATUSES,
@@ -22,8 +21,7 @@ import type {
 import { BaseReporter } from './base-reporter';
 import { resolveConfig, requiredFields, shareLaunchId } from './config';
 import {
-  metaStepsToArray,
-  isEqualMetaStep,
+  snapshotMetaSteps,
   rpStatus,
   errorMessage,
   workersFailed,
@@ -43,6 +41,8 @@ import type {
   SetDescriptionPayload,
   ItemMetadata,
   WorkersResult,
+  MetaStepSnapshot,
+  OpenMetaStep,
 } from './models';
 
 const debug = createDebug('codeceptjs:reportportal');
@@ -85,7 +85,8 @@ class ReportPortalPlugin extends BaseReporter {
 
   private launchStatus = STATUSES.PASSED;
 
-  private currentMetaSteps: RpStep[] = [];
+  // Outermost first.
+  private openMetaSteps: OpenMetaStep[] = [];
 
   // Keyed by test item tempId (tests and suites).
   private itemMetadata = new Map<string, ItemMetadata>();
@@ -166,7 +167,7 @@ class ReportPortalPlugin extends BaseReporter {
           test.retriedTitle = `${test.title} [⟳${test._currentRetry}]`;
         }
       }
-      this.currentMetaSteps = [];
+      this.openMetaSteps = [];
       this.stepObj = null;
       this.testObj = this.startTestItem(
         test.retriedTitle || test.title,
@@ -181,13 +182,12 @@ class ReportPortalPlugin extends BaseReporter {
   }
 
   onStepBegin(step: RpStep) {
+    // Read now, not in the recorder task: by then later calls may have mutated the MetaSteps.
+    const metaSteps = snapshotMetaSteps(step.metaStep as RpStep | null | undefined);
+    const title = step.toString().slice(0, 300);
     recorder.add(async () => {
-      const parent = await this.startMetaSteps(step);
-      this.stepObj = this.startTestItem(
-        step.toString().slice(0, 300),
-        TEST_ITEM_TYPES.STEP,
-        parent.tempId,
-      );
+      const parentId = this.startMetaSteps(metaSteps);
+      this.stepObj = this.startTestItem(title, TEST_ITEM_TYPES.STEP, parentId);
       if (this.stepObj) step.tempId = this.stepObj.tempId;
     });
   }
@@ -201,14 +201,14 @@ class ReportPortalPlugin extends BaseReporter {
   }
 
   onStepFailed(step: RpStep) {
-    for (const metaStep of this.currentMetaSteps) {
-      if (metaStep) metaStep.status = STATUSES.FAILED;
+    for (const metaStep of this.openMetaSteps) {
+      metaStep.status = STATUSES.FAILED;
     }
     if (step && step.tempId) this.failedStep = step;
   }
 
   onStepPassed() {
-    for (const metaStep of this.currentMetaSteps) {
+    for (const metaStep of this.openMetaSteps) {
       metaStep.status = STATUSES.PASSED;
     }
     this.failedStep = null;
@@ -270,9 +270,9 @@ class ReportPortalPlugin extends BaseReporter {
 
   onTestEnd() {
     recorder.add(async () => {
-      debug(`closing ${this.currentMetaSteps.length} metasteps for failed test`);
+      debug(`closing ${this.openMetaSteps.length} metasteps for failed test`);
       if (this.failedStep) await this.finishStep(this.failedStep);
-      await Promise.all(this.currentMetaSteps.reverse().map((m) => this.finishStep(m)));
+      this.finishMetaSteps(0);
       if (this.testObj) this.itemMetadata.delete(this.testObj.tempId);
       this.stepObj = null;
       this.testObj = null;
@@ -396,47 +396,48 @@ class ReportPortalPlugin extends BaseReporter {
     }
   }
 
-  private async startMetaSteps(
-    step: RpStep,
-  ): Promise<RpStep | ClientResponse<StartTestItemResponse>> {
-    let metaStepObj: any = {};
-    const metaSteps = metaStepsToArray(step.metaStep as RpStep | null | undefined);
+  private startMetaSteps(metaSteps: MetaStepSnapshot[]): string | undefined {
+    const open = this.openMetaSteps;
+    // Identity alone merges calls of a MetaStep shared across calls (3.6 page objects,
+    // custom actor steps); content alone merges identical calls of distinct MetaSteps (3.7).
+    let kept = 0;
+    while (
+      kept < metaSteps.length &&
+      kept < open.length &&
+      metaSteps[kept].ref === open[kept].ref &&
+      metaSteps[kept].key === open[kept].key
+    ) {
+      kept += 1;
+    }
+    this.finishMetaSteps(kept);
 
-    for (let j = this.currentMetaSteps.length - 1; j >= metaSteps.length; j--) {
-      await this.finishStep(this.currentMetaSteps[j]);
+    for (const metaStep of metaSteps.slice(kept)) {
+      const parentId = this.metaStepParentId();
+      const metaStepObj = this.startTestItem(metaStep.title, TEST_ITEM_TYPES.STEP, parentId, false);
+      open.push({ ...metaStep, tempId: metaStepObj?.tempId });
+      debug(`${metaStepObj?.tempId}: The meta-step '${metaStep.title}' is started.`);
     }
 
-    for (const i in metaSteps) {
-      const metaStep = metaSteps[i];
-      if (isEqualMetaStep(metaStep, this.currentMetaSteps[i])) {
-        metaStep.tempId = this.currentMetaSteps[i].tempId;
-        continue;
-      }
-      for (let j = this.currentMetaSteps.length - 1; j >= Number(i); j--) {
-        await this.finishStep(this.currentMetaSteps[j]);
-        delete this.currentMetaSteps[j];
-      }
+    return this.metaStepParentId();
+  }
 
-      metaStepObj = this.currentMetaSteps[Number(i) - 1] || metaStepObj;
+  private metaStepParentId(): string | undefined {
+    const deepest = this.openMetaSteps[this.openMetaSteps.length - 1];
+    return deepest?.tempId || this.testObj?.tempId;
+  }
 
-      const isNested = !!metaStepObj.tempId;
-      metaStepObj = this.startTestItem(
-        metaStep.toString(),
-        TEST_ITEM_TYPES.STEP,
-        metaStepObj.tempId || (this.testObj && this.testObj.tempId),
-        false,
-      );
-      metaStep.tempId = metaStepObj?.tempId;
-      debug(
-        `${metaStep.tempId}: The stepId '${metaStep.toString()}' is started. Nested: ${isNested}`,
-      );
+  private finishMetaSteps(depth: number): void {
+    const open = this.openMetaSteps;
+    while (open.length > depth) {
+      const metaStep = open.pop() as OpenMetaStep;
+      debug(`Finishing '${metaStep.title}' meta-step`);
+      if (metaStep.tempId) {
+        this.rpClient.finishTestItem(metaStep.tempId, {
+          endTime: this.rpClient.helpers.now(),
+          status: metaStep.status,
+        });
+      }
     }
-
-    this.currentMetaSteps = deepClone(metaSteps);
-    return (
-      this.currentMetaSteps[this.currentMetaSteps.length - 1] ||
-      (this.testObj as ClientResponse<StartTestItemResponse>)
-    );
   }
 
   private finishStep(step: RpStep | undefined | null): ClientResponse | undefined {

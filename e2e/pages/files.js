@@ -6,4 +6,9 @@ module.exports = {
     I.seeFile('codecept.conf.js');
     I.seeFile('package.json');
   },
+
+  checkFile(name) {
+    I.amInPath('.');
+    I.seeFile(name);
+  },
 };
