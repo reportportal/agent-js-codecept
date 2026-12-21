@@ -1,10 +1,9 @@
 /// <reference types="codeceptjs" />
-import type { STATUSES } from '@reportportal/client-javascript/constants';
+import type { STATUSES, TEST_ITEM_TYPES } from '@reportportal/client-javascript/constants';
 import type {
   Attribute,
   LogOptions,
   ReportPortalConfig,
-  StartTestItemOptions,
 } from '@reportportal/client-javascript/models';
 
 export interface AddAttributesPayload {
@@ -39,12 +38,13 @@ export interface ItemMetadata {
   status?: STATUSES;
 }
 
-export interface StartItemParams extends Pick<
-  StartTestItemOptions,
-  'type' | 'hasStats' | 'retry' | 'codeRef'
-> {
+export interface StartItemParams {
   title: string;
+  type: TEST_ITEM_TYPES;
   parentId?: string | null;
+  hasStats?: boolean;
+  retry?: boolean;
+  codeRef?: string;
 }
 
 export interface ReportFailureParams {
