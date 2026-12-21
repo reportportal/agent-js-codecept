@@ -1,5 +1,32 @@
+import * as path from 'path';
 import { STATUSES } from '@reportportal/client-javascript/constants';
-import type { RpStep, RpTest, CodeceptError, MetaStepSnapshot } from './models';
+import type { RpStep, RpSuite, RpTest, CodeceptError, MetaStepSnapshot } from './models';
+
+// Safe read: unit stubs never set global.codecept_dir, so a bare access would throw ReferenceError.
+function codeceptDir(): string | undefined {
+  const value = (global as { codecept_dir?: unknown }).codecept_dir;
+  return typeof value === 'string' && value ? value : undefined;
+}
+
+export function getCodeRef(file: string | undefined, titles: string[]): string | undefined {
+  const parts = titles.filter((title) => typeof title === 'string' && title.length > 0);
+  if (!file) return parts.length ? parts.join('/') : undefined;
+  const base = codeceptDir();
+  const relative = base ? path.relative(base, file) : file;
+  const posix = relative.split(path.sep).join('/');
+  return [posix, ...parts].join('/');
+}
+
+export function suiteCodeRef(suite: RpSuite): string | undefined {
+  return getCodeRef(suite.file, [suite.title]);
+}
+
+export function testCodeRef(test: RpTest): string | undefined {
+  const { parent } = test;
+  const file = test.file || parent?.file;
+  const titles = parent ? [parent.title, test.title] : [test.title];
+  return getCodeRef(file, titles);
+}
 
 export function iterateMetaSteps(
   step: RpStep | null | undefined,

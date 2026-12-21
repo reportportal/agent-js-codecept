@@ -134,8 +134,13 @@ describe('retried test', () => {
 
     const [firstData, , firstParent] = startOf(rp, original.tempId);
     const [retryData, , retryParent] = startOf(rp, retry.tempId);
-    expect(firstData).toEqual({ name: 'flaky', type: 'STEP', hasStats: true });
-    expect(retryData).toEqual({ name: 'flaky', type: 'STEP', hasStats: true, retry: true });
+    expect(firstData).toEqual(
+      expect.objectContaining({ name: 'flaky', type: 'STEP', hasStats: true }),
+    );
+    expect(retryData).toEqual(
+      expect.objectContaining({ name: 'flaky', type: 'STEP', hasStats: true, retry: true }),
+    );
+    expect(firstData).not.toHaveProperty('retry');
     expect(retryParent).toBe(firstParent);
   });
 

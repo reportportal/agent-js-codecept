@@ -12,6 +12,7 @@ import type {
   StartLaunchOptions,
   StartLaunchResponse,
   StartTestItemResponse,
+  StartTestItemOptions,
   FinishTestItemOptions,
   LogOptions,
   Attachment,
@@ -20,7 +21,15 @@ import type {
 
 import { BaseReporter } from './base-reporter';
 import { resolveConfig, requiredFields, shareLaunchId } from './config';
-import { snapshotMetaSteps, rpStatus, errorMessage, runningAttempt, skipReason } from './utils';
+import {
+  snapshotMetaSteps,
+  rpStatus,
+  errorMessage,
+  runningAttempt,
+  skipReason,
+  suiteCodeRef,
+  testCodeRef,
+} from './utils';
 import { ReportingApi as ReportingApiImpl } from './reportingApi';
 import type {
   PluginConfig,
@@ -33,6 +42,9 @@ import type {
   ScreenshotHelper,
   AddAttributesPayload,
   SetDescriptionPayload,
+  SetTestCaseIdPayload,
+  SetStatusPayload,
+  AddLogPayload,
   ItemMetadata,
   WorkersResult,
   MetaStepSnapshot,
@@ -41,8 +53,16 @@ import type {
 } from './models';
 
 const debug = createDebug('codeceptjs:reportportal');
-const { event, recorder, container } = codeceptjs;
+const { event, recorder } = codeceptjs;
+// container.share / container.support exist at runtime but are not in the CodeceptJS typings.
+// Optional chaining keeps the unit stubs ({ helpers: () => ({}) }) working.
+const container = codeceptjs.container as typeof codeceptjs.container & {
+  share?: (data: Record<string, unknown>, options?: { local?: boolean }) => void;
+  support?: (name: string) => unknown;
+};
 const output = codeceptjs.output as CodeceptOutput;
+
+const LAUNCH_STATUS_KEY = 'RP_LAUNCH_STATUS';
 
 const HOOK_SKIP_REASON = 'Skipped due to failure in hook';
 
@@ -174,7 +194,14 @@ class ReportPortalPlugin extends BaseReporter {
   // suite.before comes after the previous suite's suite.after tasks ran.
   onSuiteBegin(suite: RpSuite) {
     this.suiteStates.set(suite, newSuiteState());
-    this.suiteObj = this.startTestItem(suite.title, TEST_ITEM_TYPES.TEST);
+    this.suiteObj = this.startTestItem(
+      suite.title,
+      TEST_ITEM_TYPES.TEST,
+      null,
+      null,
+      false,
+      suiteCodeRef(suite),
+    );
     debug(`${this.suiteObj?.tempId}: The suiteId '${suite.title}' is started.`);
     if (this.suiteObj) suite.tempId = this.suiteObj.tempId;
   }
@@ -196,6 +223,7 @@ class ReportPortalPlugin extends BaseReporter {
         this.suiteObj?.tempId,
         true,
         retry,
+        testCodeRef(test),
       );
       if (this.testObj) test.tempId = this.testObj.tempId;
       this.currentTest = test;
@@ -419,7 +447,14 @@ class ReportPortalPlugin extends BaseReporter {
 
   // A test that never ran: start and finish its item at once.
   private reportSkipped(test: RpTest, suiteTempId: string, description?: string): void {
-    const item = this.startTestItem(test.title, TEST_ITEM_TYPES.STEP, suiteTempId, true);
+    const item = this.startTestItem(
+      test.title,
+      TEST_ITEM_TYPES.STEP,
+      suiteTempId,
+      true,
+      false,
+      testCodeRef(test),
+    );
     if (!item) return;
     test.tempId = item.tempId;
     this.reportedTests.add(test);
@@ -446,7 +481,14 @@ class ReportPortalPlugin extends BaseReporter {
       } else if (failFirst && !test.tempId) {
         failFirst = false;
         hookFailure.reported = true;
-        const item = this.startTestItem(test.title, TEST_ITEM_TYPES.STEP, suite.tempId, true);
+        const item = this.startTestItem(
+          test.title,
+          TEST_ITEM_TYPES.STEP,
+          suite.tempId,
+          true,
+          false,
+          testCodeRef(test),
+        );
         if (item) {
           test.tempId = item.tempId;
           await this.reportFailure(test, hookFailure.err, null);
@@ -489,7 +531,14 @@ class ReportPortalPlugin extends BaseReporter {
   private startLazySuite(suite: RpSuite): void {
     this.suiteStates.set(suite, { ...newSuiteState(), lazy: true });
     this.lazySuites.add(suite);
-    const suiteObj = this.startTestItem(suite.title, TEST_ITEM_TYPES.TEST);
+    const suiteObj = this.startTestItem(
+      suite.title,
+      TEST_ITEM_TYPES.TEST,
+      null,
+      null,
+      false,
+      suiteCodeRef(suite),
+    );
     debug(`${suiteObj?.tempId}: The skipped suite '${suite.title}' is started.`);
     if (suiteObj) suite.tempId = suiteObj.tempId;
   }
@@ -512,11 +561,19 @@ class ReportPortalPlugin extends BaseReporter {
     parentId: string | null | undefined = null,
     stats: boolean | null = null,
     retry = false,
+    codeRef: string | undefined = undefined,
   ): ClientResponse<StartTestItemResponse> | null {
     try {
       const hasStats = stats || method !== TEST_ITEM_TYPES.STEP;
+      const options: StartTestItemOptions = {
+        name: testTitle,
+        type: method,
+        hasStats,
+        ...(retry && { retry }),
+        ...(codeRef && { codeRef }),
+      };
       return this.rpClient.startTestItem(
-        { name: testTitle, type: method, hasStats, ...(retry && { retry }) },
+        options,
         this.launchObj?.tempId as string,
         parentId as string,
       );
@@ -575,10 +632,16 @@ class ReportPortalPlugin extends BaseReporter {
 
   private async finishLaunch(): Promise<void> {
     try {
-      debug(`${this.launchObj?.tempId} Finished launch: ${this.launchStatus}`);
-      const launch = this.rpClient.finishLaunch(this.launchObj?.tempId as string, {
-        status: this.launchStatus,
-      });
+      const launchTempId = this.launchObj?.tempId as string;
+      // Shared by workers via container.share in handleSetLaunchStatus; main process reads it here.
+      const shared = container.support?.(LAUNCH_STATUS_KEY);
+      const metadata = this.consumeItemMetadata(launchTempId);
+      const status: STATUSES =
+        (typeof shared === 'string' && (shared as STATUSES)) ||
+        metadata.status ||
+        this.launchStatus;
+      debug(`${launchTempId} Finished launch: ${status}`);
+      const launch = this.rpClient.finishLaunch(launchTempId, { status });
 
       const response = await launch.promise;
 
@@ -652,11 +715,21 @@ class ReportPortalPlugin extends BaseReporter {
     this.removeReportingApiListeners();
     process.on(EVENTS.ADD_ATTRIBUTES, this.handleAddAttributes);
     process.on(EVENTS.SET_DESCRIPTION, this.handleSetDescription);
+    process.on(EVENTS.SET_TEST_CASE_ID, this.handleSetTestCaseId);
+    process.on(EVENTS.SET_STATUS, this.handleSetStatus);
+    process.on(EVENTS.SET_LAUNCH_STATUS, this.handleSetLaunchStatus);
+    process.on(EVENTS.ADD_LOG, this.handleAddLog);
+    process.on(EVENTS.ADD_LAUNCH_LOG, this.handleAddLaunchLog);
   }
 
   private removeReportingApiListeners(): void {
     process.off(EVENTS.ADD_ATTRIBUTES, this.handleAddAttributes);
     process.off(EVENTS.SET_DESCRIPTION, this.handleSetDescription);
+    process.off(EVENTS.SET_TEST_CASE_ID, this.handleSetTestCaseId);
+    process.off(EVENTS.SET_STATUS, this.handleSetStatus);
+    process.off(EVENTS.SET_LAUNCH_STATUS, this.handleSetLaunchStatus);
+    process.off(EVENTS.ADD_LOG, this.handleAddLog);
+    process.off(EVENTS.ADD_LAUNCH_LOG, this.handleAddLaunchLog);
   }
 
   private readonly handleAddAttributes = (payload: AddAttributesPayload): void => {
@@ -672,7 +745,7 @@ class ReportPortalPlugin extends BaseReporter {
         return;
       }
 
-      targetMetadata.attributes = targetMetadata.attributes.concat(payload.attributes);
+      targetMetadata.attributes = (targetMetadata.attributes || []).concat(payload.attributes);
     } catch (err) {
       debug('rp:addAttributes handler error: %O', err);
     }
@@ -697,13 +770,120 @@ class ReportPortalPlugin extends BaseReporter {
     }
   };
 
+  private readonly handleSetTestCaseId = (payload: SetTestCaseIdPayload): void => {
+    try {
+      if (!payload || typeof payload.testCaseId !== 'string') {
+        debug('rp:setTestCaseId ignored: payload.testCaseId is not a string');
+        return;
+      }
+
+      const targetMetadata = this.getOrCreateTargetMetadata(payload.suite);
+      if (!targetMetadata) {
+        debug('rp:setTestCaseId ignored: no open test or suite');
+        return;
+      }
+
+      targetMetadata.testCaseId = payload.testCaseId;
+    } catch (err) {
+      debug('rp:setTestCaseId handler error: %O', err);
+    }
+  };
+
+  private readonly handleSetStatus = (payload: SetStatusPayload): void => {
+    try {
+      if (!payload || typeof payload.status !== 'string') {
+        debug('rp:setStatus ignored: payload.status is not a string');
+        return;
+      }
+
+      const targetMetadata = this.getOrCreateTargetMetadata(payload.suite);
+      if (!targetMetadata) {
+        debug('rp:setStatus ignored: no open test or suite');
+        return;
+      }
+
+      targetMetadata.status = payload.status;
+    } catch (err) {
+      debug('rp:setStatus handler error: %O', err);
+    }
+  };
+
+  private readonly handleSetLaunchStatus = (status: STATUSES): void => {
+    try {
+      if (typeof status !== 'string') {
+        debug('rp:setLaunchStatus ignored: status is not a string');
+        return;
+      }
+
+      const launchTempId = this.launchObj?.tempId;
+      if (!launchTempId) {
+        debug('rp:setLaunchStatus ignored: launch not started');
+        return;
+      }
+
+      let metadata = this.itemMetadata.get(launchTempId);
+      if (!metadata) {
+        metadata = {};
+        this.itemMetadata.set(launchTempId, metadata);
+      }
+      metadata.status = status;
+      // Shares the override across workers (main → run-workers); a no-op without container.share.
+      container.share?.({ [LAUNCH_STATUS_KEY]: status });
+    } catch (err) {
+      debug('rp:setLaunchStatus handler error: %O', err);
+    }
+  };
+
+  private readonly handleAddLog = (payload: AddLogPayload): void => {
+    try {
+      if (!payload || !payload.log || typeof payload.log !== 'object') {
+        debug('rp:addLog ignored: payload.log is not an object');
+        return;
+      }
+
+      const tempId = this.logTargetTempId(payload.suite);
+      if (!tempId) {
+        debug('rp:addLog ignored: no open suite, step or test');
+        return;
+      }
+
+      this.rpClient.sendLog(tempId, payload.log, payload.log.file);
+    } catch (err) {
+      debug('rp:addLog handler error: %O', err);
+    }
+  };
+
+  private readonly handleAddLaunchLog = (log: LogOptions): void => {
+    try {
+      if (!log || typeof log !== 'object') {
+        debug('rp:addLaunchLog ignored: payload is not an object');
+        return;
+      }
+
+      const launchTempId = this.launchObj?.tempId;
+      if (!launchTempId) {
+        debug('rp:addLaunchLog ignored: launch not started');
+        return;
+      }
+
+      this.rpClient.sendLog(launchTempId, log, log.file);
+    } catch (err) {
+      debug('rp:addLaunchLog handler error: %O', err);
+    }
+  };
+
+  private logTargetTempId(suite?: string): string | undefined {
+    if (suite) return this.suiteObj?.tempId;
+    return this.stepObj?.tempId || this.testObj?.tempId;
+  }
+
   private getOrCreateTargetMetadata(suite?: string): ItemMetadata | null {
     const tempId = suite ? this.suiteObj?.tempId : this.testObj?.tempId;
     if (!tempId) return null;
 
     let metadata = this.itemMetadata.get(tempId);
     if (!metadata) {
-      metadata = { attributes: [] };
+      metadata = {};
       this.itemMetadata.set(tempId, metadata);
     }
     return metadata;
@@ -716,11 +896,17 @@ class ReportPortalPlugin extends BaseReporter {
     this.itemMetadata.delete(tempId);
 
     const finishOptions: Partial<FinishTestItemOptions> = {};
-    if (metadata.attributes.length) {
+    if (metadata.attributes && metadata.attributes.length) {
       finishOptions.attributes = metadata.attributes;
     }
     if (metadata.description) {
       finishOptions.description = metadata.description;
+    }
+    if (metadata.testCaseId) {
+      finishOptions.testCaseId = metadata.testCaseId;
+    }
+    if (metadata.status) {
+      finishOptions.status = metadata.status;
     }
     return finishOptions;
   }
