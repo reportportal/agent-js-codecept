@@ -100,8 +100,9 @@ const flush = () =>
 afterEach(() => {
   delete global.codeceptjs;
   jest.resetModules();
-  process.removeAllListeners(EVENTS.ADD_ATTRIBUTES);
-  process.removeAllListeners(EVENTS.SET_DESCRIPTION);
+  for (const event of Object.values(EVENTS)) {
+    process.removeAllListeners(event);
+  }
 });
 
 describe('retried test', () => {
@@ -134,8 +135,13 @@ describe('retried test', () => {
 
     const [firstData, , firstParent] = startOf(rp, original.tempId);
     const [retryData, , retryParent] = startOf(rp, retry.tempId);
-    expect(firstData).toEqual({ name: 'flaky', type: 'STEP', hasStats: true });
-    expect(retryData).toEqual({ name: 'flaky', type: 'STEP', hasStats: true, retry: true });
+    expect(firstData).toEqual(
+      expect.objectContaining({ name: 'flaky', type: 'STEP', hasStats: true }),
+    );
+    expect(retryData).toEqual(
+      expect.objectContaining({ name: 'flaky', type: 'STEP', hasStats: true, retry: true }),
+    );
+    expect(firstData).not.toHaveProperty('retry');
     expect(retryParent).toBe(firstParent);
   });
 

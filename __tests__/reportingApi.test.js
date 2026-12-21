@@ -91,8 +91,9 @@ function fire(ctx, event, ...args) {
 }
 
 function cleanupProcessListeners() {
-  process.removeAllListeners(EVENTS.ADD_ATTRIBUTES);
-  process.removeAllListeners(EVENTS.SET_DESCRIPTION);
+  for (const event of Object.values(EVENTS)) {
+    process.removeAllListeners(event);
+  }
 }
 
 describe('ReportingApi exported surface', () => {

@@ -1,6 +1,10 @@
 /// <reference types="codeceptjs" />
-import type { STATUSES } from '@reportportal/client-javascript/constants';
-import type { Attribute, ReportPortalConfig } from '@reportportal/client-javascript/models';
+import type { STATUSES, TEST_ITEM_TYPES } from '@reportportal/client-javascript/constants';
+import type {
+  Attribute,
+  LogOptions,
+  ReportPortalConfig,
+} from '@reportportal/client-javascript/models';
 
 export interface AddAttributesPayload {
   attributes: Attribute[];
@@ -12,8 +16,46 @@ export interface SetDescriptionPayload {
   suite?: string;
 }
 
+export interface SetTestCaseIdPayload {
+  testCaseId: string;
+  suite?: string;
+}
+
+export interface SetStatusPayload {
+  status: STATUSES;
+  suite?: string;
+}
+
+export interface AddLogPayload {
+  log: LogOptions;
+  suite?: string;
+}
+
 export interface ItemMetadata {
-  attributes: Attribute[];
+  attributes?: Attribute[];
+  description?: string;
+  testCaseId?: string;
+  status?: STATUSES;
+}
+
+export interface StartItemParams {
+  title: string;
+  type: TEST_ITEM_TYPES;
+  parentId?: string | null;
+  hasStats?: boolean;
+  retry?: boolean;
+  codeRef?: string;
+}
+
+export interface ReportFailureParams {
+  attempt: RpTest;
+  err: CodeceptError;
+  failedStep?: RpStep | null;
+}
+
+export interface ReportSkippedParams {
+  test: RpTest;
+  suiteTempId: string;
   description?: string;
 }
 
@@ -37,6 +79,7 @@ export interface RpTest extends Omit<CodeceptJS.Test, 'ctx'> {
   // Mocha fields missing from the CodeceptJS typings.
   parent?: RpSuite;
   pending?: boolean;
+  file?: string;
 }
 
 export interface RpSuite extends CodeceptJS.Suite {
@@ -44,6 +87,7 @@ export interface RpSuite extends CodeceptJS.Suite {
   endTime?: number;
   tests: RpTest[];
   suites: RpSuite[];
+  file?: string;
 }
 
 export interface RpStep extends CodeceptJS.Step {
