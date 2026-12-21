@@ -50,12 +50,14 @@ import type {
   MetaStepSnapshot,
   OpenMetaStep,
   SuiteState,
+  StartItemParams,
+  ReportFailureParams,
+  ReportSkippedParams,
 } from './models';
 
 const debug = createDebug('codeceptjs:reportportal');
 const { event, recorder } = codeceptjs;
-// container.share / container.support exist at runtime but are not in the CodeceptJS typings.
-// Optional chaining keeps the unit stubs ({ helpers: () => ({}) }) working.
+// share / support are untyped in CodeceptJS.
 const container = codeceptjs.container as typeof codeceptjs.container & {
   share?: (data: Record<string, unknown>, options?: { local?: boolean }) => void;
   support?: (name: string) => unknown;
@@ -194,14 +196,11 @@ class ReportPortalPlugin extends BaseReporter {
   // suite.before comes after the previous suite's suite.after tasks ran.
   onSuiteBegin(suite: RpSuite) {
     this.suiteStates.set(suite, newSuiteState());
-    this.suiteObj = this.startTestItem(
-      suite.title,
-      TEST_ITEM_TYPES.TEST,
-      null,
-      null,
-      false,
-      suiteCodeRef(suite),
-    );
+    this.suiteObj = this.startTestItem({
+      title: suite.title,
+      type: TEST_ITEM_TYPES.TEST,
+      codeRef: suiteCodeRef(suite),
+    });
     debug(`${this.suiteObj?.tempId}: The suiteId '${suite.title}' is started.`);
     if (this.suiteObj) suite.tempId = this.suiteObj.tempId;
   }
@@ -217,14 +216,14 @@ class ReportPortalPlugin extends BaseReporter {
       this.openMetaSteps = [];
       this.stepObj = null;
       // ReportPortal joins retries by the item name: every attempt keeps the test title.
-      this.testObj = this.startTestItem(
-        test.title,
-        TEST_ITEM_TYPES.STEP,
-        this.suiteObj?.tempId,
-        true,
+      this.testObj = this.startTestItem({
+        title: test.title,
+        type: TEST_ITEM_TYPES.STEP,
+        parentId: this.suiteObj?.tempId,
+        hasStats: true,
         retry,
-        testCodeRef(test),
-      );
+        codeRef: testCodeRef(test),
+      });
       if (this.testObj) test.tempId = this.testObj.tempId;
       this.currentTest = test;
       this.failedStep = null;
@@ -238,7 +237,11 @@ class ReportPortalPlugin extends BaseReporter {
     const title = step.toString().slice(0, 300);
     recorder.add(async () => {
       const parentId = this.startMetaSteps(metaSteps);
-      this.stepObj = this.startTestItem(title, TEST_ITEM_TYPES.STEP, parentId);
+      this.stepObj = this.startTestItem({
+        title,
+        type: TEST_ITEM_TYPES.STEP,
+        parentId,
+      });
       if (this.stepObj) step.tempId = this.stepObj.tempId;
     });
   }
@@ -284,7 +287,7 @@ class ReportPortalPlugin extends BaseReporter {
           this.launchStatus = STATUSES.FAILED;
         }
         if (!this.reportedTests.has(attempt)) {
-          const reported = this.reportFailure(attempt, err);
+          const reported = this.reportFailure({ attempt, err });
           this.failedAttemptFinished = reported
             .then((finish) => finish.promise)
             .catch((error) => debug('failed attempt finish error: %O', error));
@@ -324,7 +327,7 @@ class ReportPortalPlugin extends BaseReporter {
         debug(`Skipped test '${test.title}' has no open suite item`);
         return;
       }
-      this.reportSkipped(test, suite.tempId, skipReason(test));
+      this.reportSkipped({ test, suiteTempId: suite.tempId, description: skipReason(test) });
       if (suiteState.lazy && (suite.tests || []).every((t) => this.reportedTests.has(t))) {
         // Lazy suites have no hook failures: the finish request is sent synchronously.
         this.finishSuite(suite);
@@ -384,16 +387,16 @@ class ReportPortalPlugin extends BaseReporter {
     const open = this.currentTest;
     if (open && open.parent === suite && !this.reportedTests.has(open)) {
       failure.reported = true;
-      await this.reportFailure(open, err);
+      await this.reportFailure({ attempt: open, err });
     }
   }
 
-  private async reportFailure(
-    attempt: RpTest,
-    err: CodeceptError,
-    // Read before the first await: the next test resets it.
-    failedStep: RpStep | null = this.failedStep,
-  ): Promise<ClientResponse> {
+  // failedStep defaults synchronously before the first await: the next test resets this.failedStep.
+  private async reportFailure({
+    attempt,
+    err,
+    failedStep = this.failedStep,
+  }: ReportFailureParams): Promise<ClientResponse> {
     const testTempId = attempt.tempId as string;
     this.reportedTests.add(attempt);
     const message = errorMessage(err);
@@ -446,15 +449,14 @@ class ReportPortalPlugin extends BaseReporter {
   }
 
   // A test that never ran: start and finish its item at once.
-  private reportSkipped(test: RpTest, suiteTempId: string, description?: string): void {
-    const item = this.startTestItem(
-      test.title,
-      TEST_ITEM_TYPES.STEP,
-      suiteTempId,
-      true,
-      false,
-      testCodeRef(test),
-    );
+  private reportSkipped({ test, suiteTempId, description }: ReportSkippedParams): void {
+    const item = this.startTestItem({
+      title: test.title,
+      type: TEST_ITEM_TYPES.STEP,
+      parentId: suiteTempId,
+      hasStats: true,
+      codeRef: testCodeRef(test),
+    });
     if (!item) return;
     test.tempId = item.tempId;
     this.reportedTests.add(test);
@@ -475,28 +477,27 @@ class ReportPortalPlugin extends BaseReporter {
     for (const test of suite.tests || []) {
       if (this.reportedTests.has(test)) continue;
       if (test.pending) {
-        this.reportSkipped(test, suite.tempId, skipReason(test));
+        this.reportSkipped({ test, suiteTempId: suite.tempId, description: skipReason(test) });
       } else if (!hookFailure) {
         debug(`Test '${test.title}' got no result`);
       } else if (failFirst && !test.tempId) {
         failFirst = false;
         hookFailure.reported = true;
-        const item = this.startTestItem(
-          test.title,
-          TEST_ITEM_TYPES.STEP,
-          suite.tempId,
-          true,
-          false,
-          testCodeRef(test),
-        );
+        const item = this.startTestItem({
+          title: test.title,
+          type: TEST_ITEM_TYPES.STEP,
+          parentId: suite.tempId,
+          hasStats: true,
+          codeRef: testCodeRef(test),
+        });
         if (item) {
           test.tempId = item.tempId;
-          await this.reportFailure(test, hookFailure.err, null);
+          await this.reportFailure({ attempt: test, err: hookFailure.err, failedStep: null });
         }
       } else if (test.tempId) {
         this.finishSkipped(test);
       } else {
-        this.reportSkipped(test, suite.tempId, HOOK_SKIP_REASON);
+        this.reportSkipped({ test, suiteTempId: suite.tempId, description: HOOK_SKIP_REASON });
       }
     }
   }
@@ -531,14 +532,11 @@ class ReportPortalPlugin extends BaseReporter {
   private startLazySuite(suite: RpSuite): void {
     this.suiteStates.set(suite, { ...newSuiteState(), lazy: true });
     this.lazySuites.add(suite);
-    const suiteObj = this.startTestItem(
-      suite.title,
-      TEST_ITEM_TYPES.TEST,
-      null,
-      null,
-      false,
-      suiteCodeRef(suite),
-    );
+    const suiteObj = this.startTestItem({
+      title: suite.title,
+      type: TEST_ITEM_TYPES.TEST,
+      codeRef: suiteCodeRef(suite),
+    });
     debug(`${suiteObj?.tempId}: The skipped suite '${suite.title}' is started.`);
     if (suiteObj) suite.tempId = suiteObj.tempId;
   }
@@ -555,19 +553,18 @@ class ReportPortalPlugin extends BaseReporter {
     }
   }
 
-  private startTestItem(
-    testTitle: string,
-    method: TEST_ITEM_TYPES,
-    parentId: string | null | undefined = null,
-    stats: boolean | null = null,
+  private startTestItem({
+    title,
+    type,
+    parentId = null,
+    hasStats = type !== TEST_ITEM_TYPES.STEP,
     retry = false,
-    codeRef: string | undefined = undefined,
-  ): ClientResponse<StartTestItemResponse> | null {
+    codeRef,
+  }: StartItemParams): ClientResponse<StartTestItemResponse> | null {
     try {
-      const hasStats = stats || method !== TEST_ITEM_TYPES.STEP;
       const options: StartTestItemOptions = {
-        name: testTitle,
-        type: method,
+        name: title,
+        type,
         hasStats,
         ...(retry && { retry }),
         ...(codeRef && { codeRef }),
@@ -670,7 +667,11 @@ class ReportPortalPlugin extends BaseReporter {
 
     for (const metaStep of metaSteps.slice(kept)) {
       const parentId = this.metaStepParentId();
-      const metaStepObj = this.startTestItem(metaStep.title, TEST_ITEM_TYPES.STEP, parentId, false);
+      const metaStepObj = this.startTestItem({
+        title: metaStep.title,
+        type: TEST_ITEM_TYPES.STEP,
+        parentId,
+      });
       open.push({ ...metaStep, tempId: metaStepObj?.tempId });
       debug(`${metaStepObj?.tempId}: The meta-step '${metaStep.title}' is started.`);
     }
@@ -821,13 +822,7 @@ class ReportPortalPlugin extends BaseReporter {
         return;
       }
 
-      let metadata = this.itemMetadata.get(launchTempId);
-      if (!metadata) {
-        metadata = {};
-        this.itemMetadata.set(launchTempId, metadata);
-      }
-      metadata.status = status;
-      // Shares the override across workers (main → run-workers); a no-op without container.share.
+      this.getOrCreateMetadata(launchTempId).status = status;
       container.share?.({ [LAUNCH_STATUS_KEY]: status });
     } catch (err) {
       debug('rp:setLaunchStatus handler error: %O', err);
@@ -877,10 +872,7 @@ class ReportPortalPlugin extends BaseReporter {
     return this.stepObj?.tempId || this.testObj?.tempId;
   }
 
-  private getOrCreateTargetMetadata(suite?: string): ItemMetadata | null {
-    const tempId = suite ? this.suiteObj?.tempId : this.testObj?.tempId;
-    if (!tempId) return null;
-
+  private getOrCreateMetadata(tempId: string): ItemMetadata {
     let metadata = this.itemMetadata.get(tempId);
     if (!metadata) {
       metadata = {};
@@ -889,26 +881,24 @@ class ReportPortalPlugin extends BaseReporter {
     return metadata;
   }
 
+  private getOrCreateTargetMetadata(suite?: string): ItemMetadata | null {
+    const tempId = suite ? this.suiteObj?.tempId : this.testObj?.tempId;
+    return tempId ? this.getOrCreateMetadata(tempId) : null;
+  }
+
   private consumeItemMetadata(tempId: string): Partial<FinishTestItemOptions> {
     const metadata = this.itemMetadata.get(tempId);
     if (!metadata) return {};
 
     this.itemMetadata.delete(tempId);
+    const { attributes, description, testCaseId, status } = metadata;
 
-    const finishOptions: Partial<FinishTestItemOptions> = {};
-    if (metadata.attributes && metadata.attributes.length) {
-      finishOptions.attributes = metadata.attributes;
-    }
-    if (metadata.description) {
-      finishOptions.description = metadata.description;
-    }
-    if (metadata.testCaseId) {
-      finishOptions.testCaseId = metadata.testCaseId;
-    }
-    if (metadata.status) {
-      finishOptions.status = metadata.status;
-    }
-    return finishOptions;
+    return {
+      ...(attributes?.length && { attributes }),
+      ...(description && { description }),
+      ...(testCaseId && { testCaseId }),
+      ...(status && { status }),
+    };
   }
 }
 

@@ -135,12 +135,9 @@ of that suite.
 
 ## Public API
 
-### `addLog` (legacy)
+### `addLog`
 
-> **The old way.** `addLog` is the pre-`ReportingApi` entry point for logs and attachments.
-> It is kept working for backward compatibility; new code should use `ReportingApi.log` /
-> `ReportingApi.suiteLog` / `ReportingApi.launchLog` below, which support log levels and
-> target suite / launch items in addition to the current step or test.
+`addLog` sends a log (and optional attachment) to the current step or test. Prefer `ReportingApi.log`, `ReportingApi.suiteLog`, and `ReportingApi.launchLog` in new code.
 
 You can send logs to ReportPortal to current step / test by accessing this plugin from your code:
 
@@ -212,10 +209,6 @@ Scenario('user logs in', async ({ I }) => {
 });
 ```
 
-#### `codeRef`
-
-The agent sends `codeRef` automatically on every suite and test start, built from the test file path relative to `codecept_dir` (with `/` separators) and the title chain — e.g. `tests/login_test.js/Login` for the suite and `tests/login_test.js/Login/user logs in` for the test. There is nothing to call: `codeRef` lets ReportPortal join an item's runs across launches even when the title changes.
-
 #### Status override
 
 `setStatus(status)` / `setSuiteStatus(status)` override the finish status of the current test or suite. `setLaunchStatus(status)` overrides the launch status. The override wins over the status the framework would send.
@@ -229,8 +222,6 @@ Scenario('known broken', async ({ I }) => {
 ```
 
 **Override on a failing test.** If a test sets `PASSED` and then throws, the agent still attaches the failure log and the screenshot to the test, but finishes the test with `PASSED` (the user override wins on the item). The launch status is derived from the framework result, so it still becomes `FAILED` on the last attempt — call `setLaunchStatus(STATUSES.PASSED)` as well to override that too.
-
-**No status shortcut methods.** We intentionally do not expose shortcut methods (`setStatusPassed` / `setStatusFailed` / `launchPassed` / …). Pass the explicit status constant: `ReportingApi.setStatus(STATUSES.PASSED)`.
 
 #### Leveled logs with attachments
 
@@ -254,11 +245,11 @@ AfterSuite(() => {
 });
 ```
 
-`log` routes to the current open step if there is one, else to the current test. A `log` call that arrives between the last step and the test's finish is dropped — use `suiteLog` / `launchLog` to target the suite or launch instead. **No level shortcut methods** (`trace` / `debug` / `info` / `warn` / `error` / `fatal`, `launchTrace` …) are provided: pass the level as the second argument.
+`log` routes to the current open step if there is one, else to the current test. A `log` call that arrives between the last step and the test's finish is dropped — use `suiteLog` / `launchLog` to target the suite or launch instead.
 
 #### Workers
 
-`run-workers` splits work by test by default. Each worker reports its own copy of a suite, so suite metadata applies only to the copy in the worker that made the call. Use `--suites` to keep each suite in one worker. A `setLaunchStatus` call in any worker is shared back to the main process via `codeceptjs.container.share`, so the main process picks it up when it finishes the launch.
+`run-workers` splits work by test by default. Each worker reports its own copy of a suite, so suite metadata applies only to the copy in the worker that made the call. Use `--suites` to keep each suite in one worker. A `setLaunchStatus` call in any worker applies to the shared launch finished by the main process.
 
 > **Importing from a helper file.** Requiring `@reportportal/agent-js-codecept` from the package root loads the CodeceptJS plugin module, which reads `codeceptjs` globals at load time. If you need `ReportingApi` from a file that runs **before** CodeceptJS boots (for example a top-level test helper), use the subpath entry that does not pull in the plugin:
 >

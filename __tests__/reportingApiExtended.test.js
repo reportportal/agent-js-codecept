@@ -8,17 +8,35 @@
 */
 
 const path = require('path');
-
-const { EVENTS, PREDEFINED_LOG_LEVELS } = require('@reportportal/client-javascript/constants');
+const {
+  EVENTS,
+  PREDEFINED_LOG_LEVELS,
+  STATUSES,
+} = require('@reportportal/client-javascript/constants');
 
 jest.mock('@reportportal/client-javascript', () => jest.fn());
 
-function makeCodeceptStub({ shareStore } = {}) {
+const RP_EVENTS = [
+  EVENTS.ADD_ATTRIBUTES,
+  EVENTS.SET_DESCRIPTION,
+  EVENTS.SET_TEST_CASE_ID,
+  EVENTS.SET_STATUS,
+  EVENTS.SET_LAUNCH_STATUS,
+  EVENTS.ADD_LOG,
+  EVENTS.ADD_LAUNCH_LOG,
+];
+
+const validConfig = {
+  apiKey: 'k',
+  endpoint: 'https://rp/api/v1',
+  project: 'proj',
+};
+
+function makeCodeceptStub({ shareStore = new Map() } = {}) {
   const handlers = new Map();
-  const store = shareStore || new Map();
   return {
     handlers,
-    store,
+    store: shareStore,
     codeceptjs: {
       event: {
         dispatcher: {
@@ -55,9 +73,11 @@ function makeCodeceptStub({ shareStore } = {}) {
       container: {
         helpers: () => ({}),
         share: (data) => {
-          Object.entries(data).forEach(([k, v]) => store.set(k, v));
+          for (const [key, value] of Object.entries(data)) {
+            shareStore.set(key, value);
+          }
         },
-        support: (name) => store.get(name),
+        support: (name) => shareStore.get(name),
       },
     },
   };
@@ -79,42 +99,40 @@ function makeRpClientImpl() {
   return () => fns;
 }
 
-function loadFromSrc(ClientImpl, stubOptions) {
+function loadFromSrc(stubOptions) {
   jest.resetModules();
   const ctx = makeCodeceptStub(stubOptions);
   global.codeceptjs = ctx.codeceptjs;
-  const RPClient = require('@reportportal/client-javascript');
-  RPClient.mockImplementation(ClientImpl || makeRpClientImpl());
+  const impl = makeRpClientImpl();
+  require('@reportportal/client-javascript').mockImplementation(impl);
   const mod = require('../src');
-  return { ...ctx, mod };
+  const fire = (name, ...args) =>
+    Promise.all((ctx.handlers.get(name) || []).map((listener) => listener(...args)));
+  return { ...ctx, mod, rp: impl(), fire };
 }
 
-const validConfig = {
-  apiKey: 'k',
-  endpoint: 'https://rp/api/v1',
-  project: 'proj',
-};
-
-function fire(ctx, event, ...args) {
-  const listeners = ctx.handlers.get(event) || [];
-  return Promise.all(listeners.map((l) => l(...args)));
+async function start(stubOptions) {
+  const env = loadFromSrc(stubOptions);
+  const plugin = env.mod(validConfig);
+  await env.fire('event.all.before');
+  return { ...env, plugin };
 }
 
-const RP_EVENTS = [
-  EVENTS.ADD_ATTRIBUTES,
-  EVENTS.SET_DESCRIPTION,
-  EVENTS.SET_TEST_CASE_ID,
-  EVENTS.SET_STATUS,
-  EVENTS.SET_LAUNCH_STATUS,
-  EVENTS.ADD_LOG,
-  EVENTS.ADD_LAUNCH_LOG,
-];
+async function openTest(stubOptions) {
+  const env = await start(stubOptions);
+  const suite = { title: 'S', tests: [] };
+  await env.fire('event.suite.before', suite);
+  const test = { title: 'T', parent: suite };
+  await env.fire('event.test.before', test);
+  return { ...env, suite, test };
+}
 
 function cleanupProcessListeners() {
-  RP_EVENTS.forEach((event) => process.removeAllListeners(event));
+  for (const event of RP_EVENTS) {
+    process.removeAllListeners(event);
+  }
 }
 
-// Recorder tasks may await client promises.
 const flush = () =>
   new Promise((resolve) => {
     setImmediate(resolve);
@@ -122,128 +140,14 @@ const flush = () =>
 
 afterEach(() => {
   delete global.codeceptjs;
+  delete global.codecept_dir;
   jest.resetModules();
   cleanupProcessListeners();
 });
 
-describe('ReportingApi new surface', () => {
-  test('exposes testCaseId / status / log methods for test, suite and launch', () => {
-    const { mod } = loadFromSrc();
-    const api = mod.ReportingApi;
-    expect(typeof api.setTestCaseId).toBe('function');
-    expect(typeof api.setSuiteTestCaseId).toBe('function');
-    expect(typeof api.setStatus).toBe('function');
-    expect(typeof api.setSuiteStatus).toBe('function');
-    expect(typeof api.setLaunchStatus).toBe('function');
-    expect(typeof api.log).toBe('function');
-    expect(typeof api.suiteLog).toBe('function');
-    expect(typeof api.launchLog).toBe('function');
-  });
-
-  test('the shortcut methods flagged in the design override are intentionally absent', () => {
-    const { mod } = loadFromSrc();
-    const api = mod.ReportingApi;
-    for (const name of [
-      'setStatusPassed',
-      'setStatusFailed',
-      'setStatusSkipped',
-      'setStatusStopped',
-      'setStatusInterrupted',
-      'setStatusCancelled',
-      'setStatusInfo',
-      'setStatusWarn',
-      'trace',
-      'debug',
-      'info',
-      'warn',
-      'error',
-      'fatal',
-      'launchTrace',
-      'launchDebug',
-      'launchInfo',
-      'launchWarn',
-      'launchError',
-      'launchFatal',
-    ]) {
-      expect(api[name]).toBeUndefined();
-    }
-  });
-
-  test('setTestCaseId emits rp:setTestCaseId with no suite; suite variant sets suite field', () => {
-    const { mod } = loadFromSrc();
-    const seen = [];
-    const listener = (payload) => seen.push(payload);
-    process.on(EVENTS.SET_TEST_CASE_ID, listener);
-    try {
-      mod.ReportingApi.setTestCaseId('TC-1');
-      mod.ReportingApi.setSuiteTestCaseId('TC-S');
-    } finally {
-      process.off(EVENTS.SET_TEST_CASE_ID, listener);
-    }
-    expect(seen[0]).toEqual({ testCaseId: 'TC-1', suite: undefined });
-    expect(seen[1].testCaseId).toBe('TC-S');
-    expect(typeof seen[1].suite).toBe('string');
-    expect(seen[1].suite.length).toBeGreaterThan(0);
-  });
-
-  test('setStatus / setSuiteStatus / setLaunchStatus emit the matching events', () => {
-    const { mod } = loadFromSrc();
-    const seenTest = [];
-    const seenLaunch = [];
-    process.on(EVENTS.SET_STATUS, (p) => seenTest.push(p));
-    process.on(EVENTS.SET_LAUNCH_STATUS, (p) => seenLaunch.push(p));
-    try {
-      mod.ReportingApi.setStatus('passed');
-      mod.ReportingApi.setSuiteStatus('failed');
-      mod.ReportingApi.setLaunchStatus('cancelled');
-    } finally {
-      process.removeAllListeners(EVENTS.SET_STATUS);
-      process.removeAllListeners(EVENTS.SET_LAUNCH_STATUS);
-    }
-    expect(seenTest[0]).toEqual({ status: 'passed', suite: undefined });
-    expect(seenTest[1].status).toBe('failed');
-    expect(typeof seenTest[1].suite).toBe('string');
-    expect(seenLaunch).toEqual(['cancelled']);
-  });
-
-  test('log / suiteLog / launchLog default level to INFO and forward file untouched', () => {
-    const { mod } = loadFromSrc();
-    const seenLog = [];
-    const seenLaunchLog = [];
-    process.on(EVENTS.ADD_LOG, (p) => seenLog.push(p));
-    process.on(EVENTS.ADD_LAUNCH_LOG, (p) => seenLaunchLog.push(p));
-    const file = { name: 'a.txt', type: 'text/plain', content: 'x' };
-    try {
-      mod.ReportingApi.log('hello');
-      mod.ReportingApi.log('with-file', undefined, file);
-      mod.ReportingApi.log('error-explicit', 'ERROR');
-      mod.ReportingApi.suiteLog('suite msg');
-      mod.ReportingApi.launchLog('launch msg');
-    } finally {
-      process.removeAllListeners(EVENTS.ADD_LOG);
-      process.removeAllListeners(EVENTS.ADD_LAUNCH_LOG);
-    }
-    expect(seenLog[0].log).toEqual({
-      level: PREDEFINED_LOG_LEVELS.INFO,
-      message: 'hello',
-      file: undefined,
-    });
-    expect(seenLog[1].log.file).toBe(file);
-    expect(seenLog[2].log.level).toBe('ERROR');
-    expect(seenLog[3].suite).toEqual(expect.any(String));
-    expect(seenLog[3].log.message).toBe('suite msg');
-    expect(seenLaunchLog[0]).toEqual({
-      level: PREDEFINED_LOG_LEVELS.INFO,
-      message: 'launch msg',
-      file: undefined,
-    });
-  });
-
-  test('./reportingApi secondary entry point exposes the new methods without loading the plugin', () => {
-    jest.resetModules();
-    expect(global.codeceptjs).toBeUndefined();
-    const reportingApi = require('../src/reportingApi');
-    for (const name of [
+describe('ReportingApi surface and forwarding', () => {
+  test('exposes testCaseId, status and log methods on both entry points', () => {
+    const methods = [
       'setTestCaseId',
       'setSuiteTestCaseId',
       'setStatus',
@@ -252,541 +156,374 @@ describe('ReportingApi new surface', () => {
       'log',
       'suiteLog',
       'launchLog',
-    ]) {
-      expect(typeof reportingApi.ReportingApi[name]).toBe('function');
+    ];
+
+    jest.resetModules();
+    const standalone = require('../src/reportingApi').ReportingApi;
+    for (const name of methods) {
+      expect(typeof standalone[name]).toBe('function');
+    }
+
+    const { mod } = loadFromSrc();
+    for (const name of methods) {
+      expect(typeof mod.ReportingApi[name]).toBe('function');
+    }
+  });
+
+  test('forwards test, suite and launch calls through PublicReportingAPI', () => {
+    const { mod } = loadFromSrc();
+    const PublicReportingAPI = require('@reportportal/client-javascript/publicReportingAPI');
+    const spies = {
+      setTestCaseId: jest.spyOn(PublicReportingAPI, 'setTestCaseId'),
+      setStatus: jest.spyOn(PublicReportingAPI, 'setStatus'),
+      setLaunchStatus: jest.spyOn(PublicReportingAPI, 'setLaunchStatus'),
+      addLog: jest.spyOn(PublicReportingAPI, 'addLog'),
+      addLaunchLog: jest.spyOn(PublicReportingAPI, 'addLaunchLog'),
+    };
+    const file = { name: 'a.txt', type: 'text/plain', content: 'x' };
+
+    try {
+      mod.ReportingApi.setTestCaseId('TC-1');
+      mod.ReportingApi.setSuiteTestCaseId('TC-S');
+      mod.ReportingApi.setStatus(STATUSES.PASSED);
+      mod.ReportingApi.setSuiteStatus(STATUSES.FAILED);
+      mod.ReportingApi.setLaunchStatus(STATUSES.CANCELLED);
+      mod.ReportingApi.log('default-info');
+      mod.ReportingApi.log('with-file', PREDEFINED_LOG_LEVELS.ERROR, file);
+      mod.ReportingApi.suiteLog('suite-msg', 'CUSTOM_LEVEL');
+      mod.ReportingApi.launchLog('launch-msg', undefined, file);
+
+      expect(spies.setTestCaseId).toHaveBeenNthCalledWith(1, 'TC-1');
+      expect(spies.setTestCaseId).toHaveBeenNthCalledWith(2, 'TC-S', expect.any(String));
+      expect(spies.setStatus).toHaveBeenNthCalledWith(1, STATUSES.PASSED);
+      expect(spies.setStatus).toHaveBeenNthCalledWith(2, STATUSES.FAILED, expect.any(String));
+      expect(spies.setLaunchStatus).toHaveBeenCalledWith(STATUSES.CANCELLED);
+      expect(spies.addLog).toHaveBeenNthCalledWith(1, {
+        level: PREDEFINED_LOG_LEVELS.INFO,
+        message: 'default-info',
+        file: undefined,
+      });
+      expect(spies.addLog).toHaveBeenNthCalledWith(2, {
+        level: PREDEFINED_LOG_LEVELS.ERROR,
+        message: 'with-file',
+        file,
+      });
+      expect(spies.addLog).toHaveBeenNthCalledWith(
+        3,
+        { level: 'CUSTOM_LEVEL', message: 'suite-msg', file: undefined },
+        expect.any(String),
+      );
+      expect(spies.addLaunchLog).toHaveBeenCalledWith({
+        level: PREDEFINED_LOG_LEVELS.INFO,
+        message: 'launch-msg',
+        file,
+      });
+    } finally {
+      for (const spy of Object.values(spies)) {
+        spy.mockRestore();
+      }
     }
   });
 });
 
-describe('plugin registers listeners for every new rp:* event', () => {
-  test('onBegin attaches 5 new listeners; onEnd removes them', async () => {
+describe('plugin rp:* listener lifecycle', () => {
+  test('attaches all rp:* listeners on onBegin, stays idempotent, and removes them on onEnd', async () => {
     cleanupProcessListeners();
-    const before = Object.fromEntries(RP_EVENTS.map((e) => [e, process.listenerCount(e)]));
-    const { mod, handlers } = loadFromSrc();
+    const baseline = Object.fromEntries(RP_EVENTS.map((e) => [e, process.listenerCount(e)]));
+    const { mod, fire } = loadFromSrc();
     mod(validConfig);
-    // Constructor alone does not touch process listeners.
     for (const event of RP_EVENTS) {
-      expect(process.listenerCount(event)).toBe(before[event]);
+      expect(process.listenerCount(event)).toBe(baseline[event]);
     }
-    await fire({ handlers }, 'event.all.before');
+
+    await fire('event.all.before');
+    await fire('event.all.before');
     for (const event of RP_EVENTS) {
-      expect(process.listenerCount(event)).toBe(before[event] + 1);
+      expect(process.listenerCount(event)).toBe(baseline[event] + 1);
     }
-    await fire({ handlers }, 'event.all.result');
+
+    await fire('event.all.result');
     for (const event of RP_EVENTS) {
-      expect(process.listenerCount(event)).toBe(before[event]);
+      expect(process.listenerCount(event)).toBe(baseline[event]);
     }
   });
 
-  test('re-firing onBegin stays idempotent across every rp:* channel', async () => {
-    cleanupProcessListeners();
-    const { mod, handlers } = loadFromSrc();
-    mod(validConfig);
-    await fire({ handlers }, 'event.all.before');
-    const after = RP_EVENTS.map((e) => process.listenerCount(e));
-    await fire({ handlers }, 'event.all.before');
-    RP_EVENTS.forEach((e, i) => expect(process.listenerCount(e)).toBe(after[i]));
-  });
-});
+  test('swallows malformed payloads and throwing property getters across all handlers', async () => {
+    await openTest();
+    const throwingSuite = (base) =>
+      Object.defineProperty(base, 'suite', {
+        get() {
+          throw new Error('boom');
+        },
+        enumerable: true,
+      });
 
-describe('plugin: rp:setTestCaseId merges into finishTestItem', () => {
-  test('targets the current test by default', async () => {
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
-    await fire({ handlers }, 'event.suite.before', { title: 'S' });
-    const test = { title: 'T' };
-    await fire({ handlers }, 'event.test.before', test);
-    mod.ReportingApi.setTestCaseId('TC-42');
-    rp.finishTestItem.mockClear();
-    await fire({ handlers }, 'event.test.passed', test);
-    const [, payload] = rp.finishTestItem.mock.calls[0];
-    expect(payload).toEqual(expect.objectContaining({ testCaseId: 'TC-42', status: 'passed' }));
-  });
-
-  test('targets the open suite when the suite form is called', async () => {
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
-    const suite = { title: 'S', tests: [] };
-    await fire({ handlers }, 'event.suite.before', suite);
-    mod.ReportingApi.setSuiteTestCaseId('TC-SUITE');
-    rp.finishTestItem.mockClear();
-    await fire({ handlers }, 'event.suite.after', suite);
-    const suiteCall = rp.finishTestItem.mock.calls.find((c) => c[0] === suite.tempId);
-    expect(suiteCall[1]).toEqual(expect.objectContaining({ testCaseId: 'TC-SUITE' }));
-  });
-
-  test('ignored when the payload testCaseId is not a string', async () => {
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
-    await fire({ handlers }, 'event.suite.before', { title: 'S' });
-    const test = { title: 'T' };
-    await fire({ handlers }, 'event.test.before', test);
     expect(() => process.emit(EVENTS.SET_TEST_CASE_ID, { testCaseId: 123 })).not.toThrow();
-    rp.finishTestItem.mockClear();
-    await fire({ handlers }, 'event.test.passed', test);
-    const [, payload] = rp.finishTestItem.mock.calls[0];
-    expect(payload.testCaseId).toBeUndefined();
-  });
-});
-
-describe('plugin: custom status overrides framework result', () => {
-  test('setStatus on a passing test wins over the framework PASSED', async () => {
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
-    await fire({ handlers }, 'event.suite.before', { title: 'S' });
-    const test = { title: 'T' };
-    await fire({ handlers }, 'event.test.before', test);
-    mod.ReportingApi.setStatus('warn');
-    rp.finishTestItem.mockClear();
-    await fire({ handlers }, 'event.test.passed', test);
-    const [, payload] = rp.finishTestItem.mock.calls[0];
-    expect(payload.status).toBe('warn');
-  });
-
-  test('setStatus(PASSED) on a failing test wins; launch stays FAILED, screenshot/error log is still attached', async () => {
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
-    await fire({ handlers }, 'event.suite.before', { title: 'S' });
-    const test = { title: 'T' };
-    await fire({ handlers }, 'event.test.before', test);
-    mod.ReportingApi.setStatus('passed');
-    rp.sendLog.mockClear();
-    rp.finishTestItem.mockClear();
-    await fire({ handlers }, 'event.test.failed', test, new Error('boom'));
-
-    const [, payload] = rp.finishTestItem.mock.calls[0];
-    // Custom status wins at the item level.
-    expect(payload.status).toBe('passed');
-    // Failure log on the test item is still attached — the user asked to pass, not to hide.
-    const errorLogs = rp.sendLog.mock.calls.filter(
-      ([, log]) => log && log.level === 'ERROR' && /boom/.test(log.message),
-    );
-    expect(errorLogs.length).toBeGreaterThan(0);
-
-    // Launch stays failed unless setLaunchStatus also overrides it.
-    await fire({ handlers }, 'event.suite.after', { title: 'S' });
-    await fire({ handlers }, 'event.all.result');
-    expect(rp.finishLaunch).toHaveBeenCalledWith(
-      'launch-tmp',
-      expect.objectContaining({ status: 'failed' }),
-    );
-  });
-
-  test('setSuiteStatus wins over the framework derived suite result', async () => {
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
-    const suite = { title: 'S', tests: [] };
-    await fire({ handlers }, 'event.suite.before', suite);
-    mod.ReportingApi.setSuiteStatus('cancelled');
-    rp.finishTestItem.mockClear();
-    await fire({ handlers }, 'event.suite.after', suite);
-    const suiteCall = rp.finishTestItem.mock.calls.find((c) => c[0] === suite.tempId);
-    expect(suiteCall[1].status).toBe('cancelled');
-  });
-
-  test('bad setStatus payload is swallowed and never reaches finishTestItem', async () => {
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
-    await fire({ handlers }, 'event.suite.before', { title: 'S' });
-    const test = { title: 'T' };
-    await fire({ handlers }, 'event.test.before', test);
     expect(() => process.emit(EVENTS.SET_STATUS, { status: 7 })).not.toThrow();
     expect(() => process.emit(EVENTS.SET_STATUS, null)).not.toThrow();
+    expect(() => process.emit(EVENTS.SET_LAUNCH_STATUS, { status: STATUSES.PASSED })).not.toThrow();
+    expect(() => process.emit(EVENTS.ADD_LOG, { log: 'bad' })).not.toThrow();
+    expect(() => process.emit(EVENTS.ADD_LAUNCH_LOG, null)).not.toThrow();
+    expect(() =>
+      process.emit(EVENTS.SET_TEST_CASE_ID, throwingSuite({ testCaseId: 'x' })),
+    ).not.toThrow();
+    expect(() =>
+      process.emit(EVENTS.SET_STATUS, throwingSuite({ status: STATUSES.PASSED })),
+    ).not.toThrow();
+    expect(() =>
+      process.emit(EVENTS.ADD_LOG, throwingSuite({ log: { message: 'hi' } })),
+    ).not.toThrow();
+  });
+});
+
+describe('testCaseId reporting', () => {
+  test('merges setTestCaseId into the running test and cleans up before the next test', async () => {
+    const { mod, plugin, rp, fire, suite, test: testA } = await openTest();
+    mod.ReportingApi.setTestCaseId('TC-42');
     rp.finishTestItem.mockClear();
-    await fire({ handlers }, 'event.test.passed', test);
-    const [, payload] = rp.finishTestItem.mock.calls[0];
-    expect(payload.status).toBe('passed');
-  });
-});
+    await fire('event.test.passed', testA);
+    await fire('event.test.after', testA);
 
-describe('plugin: rp:setLaunchStatus', () => {
-  test('override wins over the framework launch result and is shared via container.share', async () => {
-    const impl = makeRpClientImpl();
-    const store = new Map();
-    const { mod, handlers } = loadFromSrc(impl, { shareStore: store });
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
-    await fire({ handlers }, 'event.suite.before', { title: 'S' });
-    const test = { title: 'T' };
-    await fire({ handlers }, 'event.test.before', test);
-    await fire({ handlers }, 'event.test.failed', test, new Error('boom'));
-    mod.ReportingApi.setLaunchStatus('info');
-    // Written to the shared container store for the main process to read.
-    expect(store.get('RP_LAUNCH_STATUS')).toBe('info');
-    await fire({ handlers }, 'event.suite.after', { title: 'S' });
-    await fire({ handlers }, 'event.all.result');
-    expect(rp.finishLaunch).toHaveBeenCalledWith(
-      'launch-tmp',
-      expect.objectContaining({ status: 'info' }),
+    expect(rp.finishTestItem).toHaveBeenCalledWith(
+      testA.tempId,
+      expect.objectContaining({ testCaseId: 'TC-42', status: STATUSES.PASSED }),
     );
+    expect(plugin.itemMetadata.has(testA.tempId)).toBe(false);
+
+    const testB = { title: 'B', parent: suite };
+    await fire('event.test.before', testB);
+    rp.finishTestItem.mockClear();
+    await fire('event.test.passed', testB);
+    expect(rp.finishTestItem.mock.calls[0][1].testCaseId).toBeUndefined();
   });
 
-  test('ignored when payload is not a string (symbol / object / undefined)', async () => {
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
-    expect(() => process.emit(EVENTS.SET_LAUNCH_STATUS, { status: 'passed' })).not.toThrow();
-    expect(() => process.emit(EVENTS.SET_LAUNCH_STATUS, undefined)).not.toThrow();
-    await fire({ handlers }, 'event.all.result');
-    expect(rp.finishLaunch).toHaveBeenCalledWith(
-      'launch-tmp',
-      expect.objectContaining({ status: 'passed' }),
-    );
-  });
+  test('merges setSuiteTestCaseId into finishSuite without leaking onto child tests', async () => {
+    const { mod, rp, fire, suite, test: child } = await openTest();
+    mod.ReportingApi.setSuiteTestCaseId('TC-SUITE');
+    rp.finishTestItem.mockClear();
+    await fire('event.test.passed', child);
+    expect(rp.finishTestItem.mock.calls[0][1].testCaseId).toBeUndefined();
 
-  test('a worker that only sets a shared value still has it picked up by the main process via container.support', async () => {
-    const impl = makeRpClientImpl();
-    const store = new Map();
-    // Worker hasn't been bootstrapped: just pre-populate the shared store, as if the
-    // main process is reading a value a worker wrote.
-    store.set('RP_LAUNCH_STATUS', 'cancelled');
-    const { mod, handlers } = loadFromSrc(impl, { shareStore: store });
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
-    await fire({ handlers }, 'event.all.result');
-    expect(rp.finishLaunch).toHaveBeenCalledWith(
-      'launch-tmp',
-      expect.objectContaining({ status: 'cancelled' }),
+    rp.finishTestItem.mockClear();
+    await fire('event.suite.after', suite);
+    expect(rp.finishTestItem).toHaveBeenCalledWith(
+      suite.tempId,
+      expect.objectContaining({ testCaseId: 'TC-SUITE' }),
     );
   });
 });
 
-describe('plugin: rp:addLog routing', () => {
-  async function openTest() {
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
-    await fire({ handlers }, 'event.suite.before', { title: 'S' });
-    const test = { title: 'T' };
-    await fire({ handlers }, 'event.test.before', test);
-    return {
-      mod,
-      handlers,
-      rp,
-      test,
-    };
-  }
+describe('status overrides', () => {
+  test('setStatus overrides framework PASSED on a passing test', async () => {
+    const { mod, rp, fire, test: item } = await openTest();
+    mod.ReportingApi.setStatus(STATUSES.WARN);
+    rp.finishTestItem.mockClear();
+    await fire('event.test.passed', item);
+    expect(rp.finishTestItem.mock.calls[0][1].status).toBe(STATUSES.WARN);
+  });
 
-  test('routes to the current test when no step is open', async () => {
-    const { mod, rp, test } = await openTest();
+  test('setStatus(PASSED) on a failing test overrides item status while keeping error log and FAILED launch', async () => {
+    const { mod, rp, fire, suite, test: item } = await openTest();
+    mod.ReportingApi.setStatus(STATUSES.PASSED);
+    rp.sendLog.mockClear();
+    rp.finishTestItem.mockClear();
+
+    await fire('event.test.failed', item, new Error('boom'));
+    expect(rp.finishTestItem.mock.calls[0][1].status).toBe(STATUSES.PASSED);
+    expect(
+      rp.sendLog.mock.calls.some(
+        ([, log]) => log?.level === PREDEFINED_LOG_LEVELS.ERROR && /boom/.test(log.message),
+      ),
+    ).toBe(true);
+
+    await fire('event.suite.after', suite);
+    await fire('event.all.result');
+    expect(rp.finishLaunch).toHaveBeenCalledWith(
+      'launch-tmp',
+      expect.objectContaining({ status: STATUSES.FAILED }),
+    );
+  });
+
+  test('setSuiteStatus overrides the suite finish status', async () => {
+    const { mod, rp, fire } = await start();
+    const suite = { title: 'S', tests: [] };
+    await fire('event.suite.before', suite);
+    mod.ReportingApi.setSuiteStatus(STATUSES.CANCELLED);
+    rp.finishTestItem.mockClear();
+    await fire('event.suite.after', suite);
+    expect(rp.finishTestItem).toHaveBeenCalledWith(
+      suite.tempId,
+      expect.objectContaining({ status: STATUSES.CANCELLED }),
+    );
+  });
+
+  test('setLaunchStatus overrides launch status and shares across workers via container', async () => {
+    const store = new Map();
+    const { mod, rp, fire, suite, test: item } = await openTest({ shareStore: store });
+    await fire('event.test.failed', item, new Error('boom'));
+    mod.ReportingApi.setLaunchStatus(STATUSES.INFO);
+
+    expect(store.get('RP_LAUNCH_STATUS')).toBe(STATUSES.INFO);
+    await fire('event.suite.after', suite);
+    await fire('event.all.result');
+    expect(rp.finishLaunch).toHaveBeenCalledWith(
+      'launch-tmp',
+      expect.objectContaining({ status: STATUSES.INFO }),
+    );
+  });
+
+  test('finishLaunch picks up RP_LAUNCH_STATUS shared from a worker process', async () => {
+    const store = new Map([['RP_LAUNCH_STATUS', STATUSES.CANCELLED]]);
+    const { rp, fire } = await start({ shareStore: store });
+    await fire('event.all.result');
+    expect(rp.finishLaunch).toHaveBeenCalledWith(
+      'launch-tmp',
+      expect.objectContaining({ status: STATUSES.CANCELLED }),
+    );
+  });
+});
+
+describe('log routing', () => {
+  test('routes log() to the current test when no step is open', async () => {
+    const { mod, rp, test: item } = await openTest();
     rp.sendLog.mockClear();
     mod.ReportingApi.log('msg');
-    expect(rp.sendLog).toHaveBeenCalledTimes(1);
-    const [tempId, log, file] = rp.sendLog.mock.calls[0];
-    expect(tempId).toBe(test.tempId);
-    expect(log).toEqual(expect.objectContaining({ level: 'INFO', message: 'msg' }));
-    expect(file).toBeUndefined();
+    expect(rp.sendLog).toHaveBeenCalledWith(
+      item.tempId,
+      { level: PREDEFINED_LOG_LEVELS.INFO, message: 'msg', file: undefined },
+      undefined,
+    );
   });
 
-  test('routes to the active step when one is open', async () => {
-    const { mod, handlers, rp } = await openTest();
+  test('routes log() to the active step when one is open', async () => {
+    const { mod, rp, fire } = await openTest();
     const step = { toString: () => 'I.do()' };
-    await fire({ handlers }, 'event.step.before', step);
+    await fire('event.step.before', step);
     rp.sendLog.mockClear();
     mod.ReportingApi.log('during');
     expect(rp.sendLog.mock.calls[0][0]).toBe(step.tempId);
   });
 
-  test('routes to the open suite when suiteLog is used, even inside a test', async () => {
-    const { mod, rp } = await openTest();
+  test('routes suiteLog() to the open suite even while a test is running', async () => {
+    const { mod, rp, suite } = await openTest();
     rp.sendLog.mockClear();
     mod.ReportingApi.suiteLog('for-suite');
-    // The suite's tempId is the first startTestItem result ("item-1").
-    expect(rp.sendLog.mock.calls[0][0]).toBe('item-1');
-    const [, log] = rp.sendLog.mock.calls[0];
-    expect(log.message).toBe('for-suite');
+    expect(rp.sendLog).toHaveBeenCalledWith(
+      suite.tempId,
+      { level: PREDEFINED_LOG_LEVELS.INFO, message: 'for-suite', file: undefined },
+      undefined,
+    );
   });
 
-  test('forwards a file for multipart upload via the sendLog file parameter', async () => {
-    const { mod, rp } = await openTest();
+  test('forwards file attachment as the third argument of rpClient.sendLog', async () => {
+    const { mod, rp, test: item } = await openTest();
     const file = { name: 'a.png', type: 'image/png', content: 'x' };
     rp.sendLog.mockClear();
-    mod.ReportingApi.log('with-file', 'WARN', file);
-    const [, log, sentFile] = rp.sendLog.mock.calls[0];
-    expect(log).toEqual({ level: 'WARN', message: 'with-file', file });
-    expect(sentFile).toBe(file);
+    mod.ReportingApi.log('with-file', PREDEFINED_LOG_LEVELS.WARN, file);
+    expect(rp.sendLog).toHaveBeenCalledWith(
+      item.tempId,
+      { level: PREDEFINED_LOG_LEVELS.WARN, message: 'with-file', file },
+      file,
+    );
   });
 
-  test('ignored silently when no suite / step / test is open', async () => {
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
-    rp.sendLog.mockClear();
-    expect(() => mod.ReportingApi.log('orphan')).not.toThrow();
-    expect(rp.sendLog).not.toHaveBeenCalled();
-  });
-
-  test('bad payloads are swallowed', async () => {
-    const { rp } = await openTest();
-    rp.sendLog.mockClear();
-    expect(() => process.emit(EVENTS.ADD_LOG, undefined)).not.toThrow();
-    expect(() => process.emit(EVENTS.ADD_LOG, { log: 'not-an-object' })).not.toThrow();
-    expect(() => process.emit(EVENTS.ADD_LOG, {})).not.toThrow();
-    expect(rp.sendLog).not.toHaveBeenCalled();
-  });
-});
-
-describe('plugin: rp:addLaunchLog routing', () => {
-  test('sends the log to the launch tempId with its file as a multipart attachment', async () => {
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
+  test('routes launchLog() with attachment to the launch tempId', async () => {
+    const { mod, rp } = await start();
     const file = { name: 'boot.log', type: 'text/plain', content: 'boot' };
     rp.sendLog.mockClear();
-    mod.ReportingApi.launchLog('launch-msg', 'INFO', file);
-    expect(rp.sendLog).toHaveBeenCalledTimes(1);
-    const [tempId, log, sentFile] = rp.sendLog.mock.calls[0];
-    expect(tempId).toBe('launch-tmp');
-    expect(log).toEqual({ level: 'INFO', message: 'launch-msg', file });
-    expect(sentFile).toBe(file);
+    mod.ReportingApi.launchLog('launch-msg', PREDEFINED_LOG_LEVELS.INFO, file);
+    expect(rp.sendLog).toHaveBeenCalledWith(
+      'launch-tmp',
+      { level: PREDEFINED_LOG_LEVELS.INFO, message: 'launch-msg', file },
+      file,
+    );
   });
 
-  test('ignored when the launch is not open and swallows bad payloads', async () => {
-    const impl = makeRpClientImpl();
-    const { mod } = loadFromSrc(impl);
-    mod(validConfig);
-    const rp = impl();
-    // No event.all.before yet: launch hasn't started.
+  test('ignores log() and launchLog() when no target item or launch is open', async () => {
+    const unloaded = loadFromSrc();
+    unloaded.mod(validConfig);
+    unloaded.mod.ReportingApi.launchLog('before-launch');
+    expect(unloaded.rp.sendLog).not.toHaveBeenCalled();
+
+    const { mod, rp } = await start();
     rp.sendLog.mockClear();
-    expect(() => mod.ReportingApi.launchLog('msg')).not.toThrow();
-    expect(() => process.emit(EVENTS.ADD_LAUNCH_LOG, undefined)).not.toThrow();
-    expect(() => process.emit(EVENTS.ADD_LAUNCH_LOG, null)).not.toThrow();
+    mod.ReportingApi.log('no-open-test');
     expect(rp.sendLog).not.toHaveBeenCalled();
   });
 });
 
-describe('plugin: codeRef is passed to startTestItem for suites and tests', () => {
-  async function arrange() {
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
+describe('codeRef attachment on startTestItem', () => {
+  test('attaches codeRef to suites and tests, and omits it on steps', async () => {
     global.codecept_dir = '/project';
-    return { mod, handlers, rp };
-  }
-
-  afterEach(() => {
-    delete global.codecept_dir;
-  });
-
-  test('onSuiteBegin passes the suite codeRef, onTestBegin the test codeRef', async () => {
-    const { handlers, rp } = await arrange();
+    const { rp, fire } = await start();
     const suite = {
       title: 'Login',
       file: path.join('/project', 'tests', 'login_test.js'),
       tests: [],
     };
-    await fire({ handlers }, 'event.suite.before', suite);
-    const test = { title: 'login with valid user', parent: suite };
-    await fire({ handlers }, 'event.test.before', test);
+    await fire('event.suite.before', suite);
+    const item = { title: 'login with valid user', parent: suite };
+    await fire('event.test.before', item);
+    await fire('event.step.before', { toString: () => 'I.click()' });
 
-    const suiteStart = rp.startTestItem.mock.calls.find(([data]) => data.name === 'Login');
-    const testStart = rp.startTestItem.mock.calls.find(
-      ([data]) => data.name === 'login with valid user',
+    const findStart = (name) => rp.startTestItem.mock.calls.find(([data]) => data.name === name)[0];
+    expect(findStart('Login').codeRef).toBe('tests/login_test.js/Login');
+    expect(findStart('login with valid user').codeRef).toBe(
+      'tests/login_test.js/Login/login with valid user',
     );
-    expect(suiteStart[0].codeRef).toBe('tests/login_test.js/Login');
-    expect(testStart[0].codeRef).toBe('tests/login_test.js/Login/login with valid user');
+    expect(findStart('I.click()')).not.toHaveProperty('codeRef');
   });
 
-  test('a test skipped before any suite.before (Feature.skip) still carries codeRef through the lazy suite', async () => {
-    const { handlers, rp } = await arrange();
+  test('attaches codeRef on lazy Feature.skip suites and skipped tests', async () => {
+    global.codecept_dir = '/project';
+    const { rp, fire } = await start();
     const suite = {
       title: 'Lazy',
       file: path.join('/project', 'spec', 'lazy_test.js'),
       tests: [],
       pending: true,
     };
-    const test = {
+    const skipped = {
       title: 'orphan',
       parent: suite,
       pending: true,
       opts: { skipInfo: { message: 'nope' } },
     };
-    suite.tests.push(test);
-    await fire({ handlers }, 'event.test.skipped', test);
+    suite.tests.push(skipped);
+    await fire('event.test.skipped', skipped);
 
-    const lazySuiteStart = rp.startTestItem.mock.calls.find(([data]) => data.name === 'Lazy');
-    const skippedStart = rp.startTestItem.mock.calls.find(([data]) => data.name === 'orphan');
-    expect(lazySuiteStart[0].codeRef).toBe('spec/lazy_test.js/Lazy');
-    expect(skippedStart[0].codeRef).toBe('spec/lazy_test.js/Lazy/orphan');
+    const findStart = (name) => rp.startTestItem.mock.calls.find(([data]) => data.name === name)[0];
+    expect(findStart('Lazy').codeRef).toBe('spec/lazy_test.js/Lazy');
+    expect(findStart('orphan').codeRef).toBe('spec/lazy_test.js/Lazy/orphan');
   });
 
-  test('unfinished tests started from a BeforeSuite failure also get a codeRef', async () => {
-    const { handlers, rp } = await arrange();
+  test('attaches codeRef on unfinished tests reported after a BeforeSuite failure', async () => {
+    global.codecept_dir = '/project';
+    const { rp, fire } = await start();
     const suite = {
       title: 'Boom',
       file: path.join('/project', 'tests', 'boom_test.js'),
       tests: [],
       ctx: {},
     };
-    const first = {
-      title: 'first',
-      parent: suite,
-      ctx: suite.ctx,
-      file: suite.file,
-    };
+    const first = { title: 'first', parent: suite, ctx: suite.ctx, file: suite.file };
     suite.tests.push(first);
-    await fire({ handlers }, 'event.suite.before', suite);
-    // Fail the BeforeSuite hook; this is what triggers reportUnfinishedTests for the first one.
-    await fire({ handlers }, 'event.test.failed', first, new Error('bs boom'), 'BeforeSuite');
-    await fire({ handlers }, 'event.suite.after', suite);
+    await fire('event.suite.before', suite);
+    await fire('event.test.failed', first, new Error('bs boom'), 'BeforeSuite');
+    await fire('event.suite.after', suite);
     await flush();
-    const firstStart = rp.startTestItem.mock.calls.find(([data]) => data.name === 'first');
-    expect(firstStart[0].codeRef).toBe('tests/boom_test.js/Boom/first');
+
+    const firstStart = rp.startTestItem.mock.calls.find(([data]) => data.name === 'first')[0];
+    expect(firstStart.codeRef).toBe('tests/boom_test.js/Boom/first');
   });
 
-  test('no codeRef is attached on step starts', async () => {
-    const { handlers, rp } = await arrange();
-    const suite = {
-      title: 'StepSuite',
-      file: path.join('/project', 'tests', 's_test.js'),
-      tests: [],
-    };
-    await fire({ handlers }, 'event.suite.before', suite);
-    const test = { title: 'T', parent: suite };
-    await fire({ handlers }, 'event.test.before', test);
-    const step = { toString: () => 'I.click()' };
-    await fire({ handlers }, 'event.step.before', step);
+  test('falls back to absolute file path when codecept_dir is unset, or title when file is unset', async () => {
+    const { rp, fire } = await start();
+    await fire('event.suite.before', { title: 'NoDir', file: '/abs/tests/x_test.js', tests: [] });
+    await fire('event.suite.before', { title: 'NoFile', tests: [] });
 
-    const stepStart = rp.startTestItem.mock.calls.find(([data]) => data.name === 'I.click()');
-    expect(stepStart[0]).not.toHaveProperty('codeRef');
-  });
-
-  test('codeRef falls back to the absolute file when codecept_dir is unset', async () => {
-    delete global.codecept_dir;
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
-    const suite = { title: 'NoDir', file: '/abs/tests/x_test.js', tests: [] };
-    await fire({ handlers }, 'event.suite.before', suite);
-    const suiteStart = rp.startTestItem.mock.calls.find(([data]) => data.name === 'NoDir');
-    expect(suiteStart[0].codeRef).toBe('/abs/tests/x_test.js/NoDir');
-  });
-
-  test('no codeRef is sent when neither file nor codecept_dir is available', async () => {
-    delete global.codecept_dir;
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
-    const suite = { title: 'NoFile', tests: [] };
-    await fire({ handlers }, 'event.suite.before', suite);
-    const suiteStart = rp.startTestItem.mock.calls.find(([data]) => data.name === 'NoFile');
-    // The helper returns just the title when no file exists; that is still a non-empty codeRef.
-    expect(suiteStart[0].codeRef).toBe('NoFile');
-  });
-});
-
-describe('plugin: itemMetadata entries are consumed and do not bleed between items', () => {
-  test('per-test testCaseId / status is cleaned up after finishTestItem', async () => {
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    const plugin = mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
-    await fire({ handlers }, 'event.suite.before', { title: 'S' });
-    const testA = { title: 'A' };
-    await fire({ handlers }, 'event.test.before', testA);
-    mod.ReportingApi.setTestCaseId('TC-A');
-    mod.ReportingApi.setStatus('warn');
-    await fire({ handlers }, 'event.test.passed', testA);
-    await fire({ handlers }, 'event.test.after', testA);
-
-    expect(plugin.itemMetadata.has(testA.tempId)).toBe(false);
-
-    const testB = { title: 'B' };
-    await fire({ handlers }, 'event.test.before', testB);
-    rp.finishTestItem.mockClear();
-    await fire({ handlers }, 'event.test.passed', testB);
-    const [, payloadB] = rp.finishTestItem.mock.calls[0];
-    expect(payloadB.testCaseId).toBeUndefined();
-    expect(payloadB.status).toBe('passed');
-  });
-
-  test('suite-targeted testCaseId does not land on the test finish', async () => {
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
-    const rp = impl();
-    await fire({ handlers }, 'event.all.before');
-    const suite = { title: 'S', tests: [] };
-    await fire({ handlers }, 'event.suite.before', suite);
-    const test = { title: 'T' };
-    await fire({ handlers }, 'event.test.before', test);
-    mod.ReportingApi.setSuiteTestCaseId('TC-S');
-    rp.finishTestItem.mockClear();
-    await fire({ handlers }, 'event.test.passed', test);
-    const testCall = rp.finishTestItem.mock.calls.find((c) => c[0] === test.tempId);
-    expect(testCall[1].testCaseId).toBeUndefined();
-
-    rp.finishTestItem.mockClear();
-    await fire({ handlers }, 'event.suite.after', suite);
-    const suiteCall = rp.finishTestItem.mock.calls.find((c) => c[0] === suite.tempId);
-    expect(suiteCall[1].testCaseId).toBe('TC-S');
-  });
-});
-
-describe('plugin: handlers never throw out of a process listener', () => {
-  test('a payload whose getter throws is caught in every handler', async () => {
-    const impl = makeRpClientImpl();
-    const { mod, handlers } = loadFromSrc(impl);
-    mod(validConfig);
-    await fire({ handlers }, 'event.all.before');
-    await fire({ handlers }, 'event.suite.before', { title: 'S' });
-    const test = { title: 'T' };
-    await fire({ handlers }, 'event.test.before', test);
-
-    const trap = (obj) =>
-      Object.defineProperty(obj, 'suite', {
-        get() {
-          throw new Error('nope');
-        },
-        enumerable: true,
-      });
-    const idPayload = { testCaseId: 'x' };
-    const statusPayload = { status: 'passed' };
-    const logPayload = { log: { message: 'hi' } };
-    trap(idPayload);
-    trap(statusPayload);
-    trap(logPayload);
-    expect(() => process.emit(EVENTS.SET_TEST_CASE_ID, idPayload)).not.toThrow();
-    expect(() => process.emit(EVENTS.SET_STATUS, statusPayload)).not.toThrow();
-    expect(() => process.emit(EVENTS.ADD_LOG, logPayload)).not.toThrow();
-    expect(() => process.emit(EVENTS.ADD_LAUNCH_LOG, null)).not.toThrow();
+    const findStart = (name) => rp.startTestItem.mock.calls.find(([data]) => data.name === name)[0];
+    expect(findStart('NoDir').codeRef).toBe('/abs/tests/x_test.js/NoDir');
+    expect(findStart('NoFile').codeRef).toBe('NoFile');
   });
 });

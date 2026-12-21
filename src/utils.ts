@@ -2,7 +2,6 @@ import * as path from 'path';
 import { STATUSES } from '@reportportal/client-javascript/constants';
 import type { RpStep, RpSuite, RpTest, CodeceptError, MetaStepSnapshot } from './models';
 
-// Safe read: unit stubs never set global.codecept_dir, so a bare access would throw ReferenceError.
 function codeceptDir(): string | undefined {
   const value = (global as { codecept_dir?: unknown }).codecept_dir;
   return typeof value === 'string' && value ? value : undefined;

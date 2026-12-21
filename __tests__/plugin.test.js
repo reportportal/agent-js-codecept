@@ -100,8 +100,9 @@ const flush = () =>
 afterEach(() => {
   delete global.codeceptjs;
   jest.resetModules();
-  process.removeAllListeners(EVENTS.ADD_ATTRIBUTES);
-  process.removeAllListeners(EVENTS.SET_DESCRIPTION);
+  for (const event of Object.values(EVENTS)) {
+    process.removeAllListeners(event);
+  }
 });
 
 describe('retried test', () => {

@@ -27,17 +27,17 @@ describe('getCodeRef', () => {
     delete global.codecept_dir;
   });
 
-  test('returns undefined when file is missing and there are no titles', () => {
+  test('returns undefined when file and titles are empty', () => {
     expect(getCodeRef(undefined, [])).toBeUndefined();
   });
 
-  test('joins only the titles with "/" when file is missing', () => {
+  test('joins titles with "/" when file is missing', () => {
     withCodeceptDir('/project', () => {
       expect(getCodeRef(undefined, ['Login', 'user signs in'])).toBe('Login/user signs in');
     });
   });
 
-  test('builds <relativePath>/<title>... when codecept_dir and file are set', () => {
+  test('builds posix path relative to codecept_dir followed by titles', () => {
     withCodeceptDir('/project', () => {
       const file = path.join('/project', 'tests', 'login_test.js');
       expect(getCodeRef(file, ['Login', 'login with valid user'])).toBe(
@@ -46,15 +46,12 @@ describe('getCodeRef', () => {
     });
   });
 
-  test('uses "/" separators even on platforms where path.sep is "\\"', () => {
+  test('normalizes backslash path separators to "/"', () => {
     const originalSep = path.sep;
     Object.defineProperty(path, 'sep', { value: '\\', configurable: true });
     try {
       withCodeceptDir('C:\\project', () => {
-        // path.relative on POSIX treats the whole thing as one segment; the helper must
-        // still return a POSIX-joined value regardless of host separator.
-        const file = 'C:\\project\\tests\\login_test.js';
-        const ref = getCodeRef(file, ['Login']);
+        const ref = getCodeRef('C:\\project\\tests\\login_test.js', ['Login']);
         expect(ref).not.toContain('\\');
         expect(ref.endsWith('/Login')).toBe(true);
       });
@@ -63,23 +60,12 @@ describe('getCodeRef', () => {
     }
   });
 
-  test('falls back to the raw file path when codecept_dir is unset', () => {
+  test('falls back to the raw file path when codecept_dir is unset or invalid', () => {
     withCodeceptDir(undefined, () => {
-      const file = '/abs/path/tests/login_test.js';
-      expect(getCodeRef(file, ['Login'])).toBe('/abs/path/tests/login_test.js/Login');
+      expect(getCodeRef('/abs/path/tests/login_test.js', ['Login'])).toBe(
+        '/abs/path/tests/login_test.js/Login',
+      );
     });
-  });
-
-  test('does not throw when global.codecept_dir has never been defined', () => {
-    // Simulate the "never defined" state by replacing the global with a plain object
-    // that has no codecept_dir key at all. A bare `codecept_dir` reference would throw
-    // ReferenceError; the helper must survive via a safe global read.
-    withCodeceptDir(undefined, () => {
-      expect(() => getCodeRef('/a/b/c_test.js', ['S'])).not.toThrow();
-    });
-  });
-
-  test('ignores an empty or non-string codecept_dir', () => {
     withCodeceptDir('', () => {
       expect(getCodeRef('/a/b/c.js', ['S'])).toBe('/a/b/c.js/S');
     });
@@ -103,13 +89,13 @@ describe('suiteCodeRef', () => {
     delete global.codecept_dir;
   });
 
-  test('is <relativePath>/<title> when file is set', () => {
+  test('joins relative file path and suite title', () => {
     global.codecept_dir = '/project';
     const suite = { title: 'Login', file: path.join('/project', 'tests', 'login_test.js') };
     expect(suiteCodeRef(suite)).toBe('tests/login_test.js/Login');
   });
 
-  test('is the bare title when the suite has no file', () => {
+  test('returns the suite title when file is missing', () => {
     expect(suiteCodeRef({ title: 'Suite', file: undefined })).toBe('Suite');
   });
 });
@@ -119,21 +105,21 @@ describe('testCodeRef', () => {
     delete global.codecept_dir;
   });
 
-  test('matches the AC example "tests/login_test.js/Login/login with valid user"', () => {
+  test('joins relative file path, suite title and test title', () => {
     global.codecept_dir = '/project';
     const parent = { title: 'Login', file: path.join('/project', 'tests', 'login_test.js') };
     const test = { title: 'login with valid user', parent };
     expect(testCodeRef(test)).toBe('tests/login_test.js/Login/login with valid user');
   });
 
-  test('uses the parent suite file when the test itself has no file', () => {
+  test('inherits the parent suite file when the test has no file', () => {
     global.codecept_dir = '/project';
     const parent = { title: 'Login', file: path.join('/project', 'tests', 'login_test.js') };
     const test = { title: 'scenario', parent, file: undefined };
     expect(testCodeRef(test)).toBe('tests/login_test.js/Login/scenario');
   });
 
-  test('falls back to <title> when no parent and no file are available', () => {
+  test('returns the test title when neither parent nor file is set', () => {
     expect(testCodeRef({ title: 'orphan', parent: undefined })).toBe('orphan');
   });
 });

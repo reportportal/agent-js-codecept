@@ -4,6 +4,7 @@ import type {
   Attribute,
   LogOptions,
   ReportPortalConfig,
+  StartTestItemOptions,
 } from '@reportportal/client-javascript/models';
 
 export interface AddAttributesPayload {
@@ -32,11 +33,30 @@ export interface AddLogPayload {
 }
 
 export interface ItemMetadata {
-  // Launch entries only carry `status`, so every field is optional.
   attributes?: Attribute[];
   description?: string;
   testCaseId?: string;
   status?: STATUSES;
+}
+
+export interface StartItemParams extends Pick<
+  StartTestItemOptions,
+  'type' | 'hasStats' | 'retry' | 'codeRef'
+> {
+  title: string;
+  parentId?: string | null;
+}
+
+export interface ReportFailureParams {
+  attempt: RpTest;
+  err: CodeceptError;
+  failedStep?: RpStep | null;
+}
+
+export interface ReportSkippedParams {
+  test: RpTest;
+  suiteTempId: string;
+  description?: string;
 }
 
 // print is untyped upstream.
