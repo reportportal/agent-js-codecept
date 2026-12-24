@@ -1,6 +1,38 @@
 import * as path from 'path';
 import { STATUSES } from '@reportportal/client-javascript/constants';
+import type { AgentParams, Attribute } from '@reportportal/client-javascript/models';
 import type { RpStep, RpSuite, RpTest, CodeceptError, MetaStepSnapshot } from './models';
+
+// eslint-disable-next-line global-require
+const pjson = require('@reportportal/agent-js-codecept/package.json') as {
+  name: string;
+  version: string;
+};
+
+function getFrameworkVersion(): string {
+  try {
+    // eslint-disable-next-line global-require
+    return require('codeceptjs').codecept.version() || 'not_set';
+  } catch {
+    return 'not_set';
+  }
+}
+
+export function getAgentInfo(): Required<AgentParams> {
+  return {
+    version: pjson.version,
+    name: pjson.name,
+    framework_version: getFrameworkVersion(),
+  };
+}
+
+export function getSystemAttribute(): Attribute {
+  return {
+    key: 'agent',
+    value: `${pjson.name}|${pjson.version}`,
+    system: true,
+  };
+}
 
 function codeceptDir(): string | undefined {
   const value = (global as { codecept_dir?: unknown }).codecept_dir;
