@@ -68,26 +68,25 @@ export interface ScreenshotHelper {
   saveScreenshot(fileName: string): Promise<void>;
 }
 
-// Omit to retype ctx.
-export interface RpTest extends Omit<CodeceptJS.Test, 'ctx'> {
+export interface RpTest {
+  title: string;
   tempId?: string;
   endTime?: number;
-  startTime?: number;
-  _retries?: number;
-  _currentRetry?: number;
-  ctx?: { test?: RpTest };
-  // Mocha fields missing from the CodeceptJS typings.
+  file?: string;
   parent?: RpSuite;
   pending?: boolean;
-  file?: string;
+  ctx?: { test?: RpTest };
+  opts?: { skipInfo?: { message?: string } };
+  _retries?: number;
+  _currentRetry?: number;
 }
 
-export interface RpSuite extends CodeceptJS.Suite {
+export interface RpSuite {
+  title: string;
   tempId?: string;
   endTime?: number;
-  tests: RpTest[];
-  suites: RpSuite[];
   file?: string;
+  tests: RpTest[];
 }
 
 export interface RpStep extends CodeceptJS.Step {

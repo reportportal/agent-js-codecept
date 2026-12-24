@@ -1,6 +1,7 @@
 import { spawnSync } from 'child_process';
 import RPClient from '@reportportal/client-javascript';
 import type {
+  AgentParams,
   ReportPortalConfig,
   StartLaunchOptions,
 } from '@reportportal/client-javascript/models';
@@ -11,6 +12,7 @@ import type {
 export interface SyncLaunchInput {
   clientConfig: ReportPortalConfig;
   launchOptions: StartLaunchOptions;
+  agentInfo?: AgentParams;
 }
 
 export interface SyncLaunchResult {
@@ -74,8 +76,8 @@ async function readStdin(): Promise<string> {
 
 async function runSubprocess(): Promise<void> {
   const raw = await readStdin();
-  const { clientConfig, launchOptions }: SyncLaunchInput = JSON.parse(raw);
-  const client = new RPClient(clientConfig);
+  const { clientConfig, launchOptions, agentInfo }: SyncLaunchInput = JSON.parse(raw);
+  const client = new RPClient(clientConfig, agentInfo);
   const launch = client.startLaunch(launchOptions);
   const response = await launch.promise;
   const launchId: string = response?.id;

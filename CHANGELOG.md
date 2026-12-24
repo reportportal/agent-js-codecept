@@ -9,6 +9,7 @@
   main process. Use `--suites` to keep each suite in one worker.
 * `launchId` option (`RP_LAUNCH_ID` env var) — report into an existing launch,
   which the agent does not finish.
+* Google Analytics improvements.
 
 ### Changed
 * Bumped `@reportportal/client-javascript` to `~5.6.0`.

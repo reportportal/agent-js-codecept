@@ -9,6 +9,13 @@
 */
 
 const { EVENTS } = require('@reportportal/client-javascript/constants');
+const pjson = require('@reportportal/agent-js-codecept/package.json');
+
+const AGENT_ATTRIBUTE = {
+  key: 'agent',
+  value: `${pjson.name}|${pjson.version}`,
+  system: true,
+};
 
 jest.mock('@reportportal/client-javascript', () => jest.fn());
 
@@ -64,6 +71,7 @@ function makeCodeceptStub() {
   return {
     handlers,
     codeceptjs: {
+      codecept: { version: () => '4.2.6' },
       event,
       recorder,
       output,
@@ -361,6 +369,19 @@ describe('config resolution', () => {
       });
       expect(RPClient.mock.calls[0][0].skippedIsNotIssue).toBe(true);
     });
+
+    test('RPClient receives agent info with framework_version as the second argument', async () => {
+      const { RPClient } = await registerAndStart({
+        apiKey: 'k',
+        endpoint: 'https://rp/api/v1',
+        project: 'proj',
+      });
+      expect(RPClient.mock.calls[0][1]).toEqual({
+        name: pjson.name,
+        version: pjson.version,
+        framework_version: expect.stringMatching(/^\d+\.\d+\.\d+/),
+      });
+    });
   });
 
   describe('resolveConfig', () => {
@@ -377,7 +398,7 @@ describe('config resolution', () => {
   });
 
   describe('startLaunch options and defaults', () => {
-    test('attributes defaults to an empty array', async () => {
+    test('attributes defaults to the agent system attribute', async () => {
       const { RPClient } = await registerAndStart({
         apiKey: 'k',
         endpoint: 'https://rp/api/v1',
@@ -385,10 +406,10 @@ describe('config resolution', () => {
       });
       const rp = RPClient.mock.results[0].value;
       expect(rp.startLaunch).toHaveBeenCalledTimes(1);
-      expect(rp.startLaunch.mock.calls[0][0].attributes).toEqual([]);
+      expect(rp.startLaunch.mock.calls[0][0].attributes).toEqual([AGENT_ATTRIBUTE]);
     });
 
-    test('attributes passed explicitly are forwarded unchanged', async () => {
+    test('attributes passed explicitly are forwarded alongside the agent system attribute', async () => {
       const attributes = [{ key: 'env', value: 'prod' }, { value: 'smoke' }];
       const { RPClient } = await registerAndStart({
         apiKey: 'k',
@@ -397,7 +418,11 @@ describe('config resolution', () => {
         attributes,
       });
       const launchOpts = RPClient.mock.results[0].value.startLaunch.mock.calls[0][0];
-      expect(launchOpts.attributes).toEqual([{ key: 'env', value: 'prod' }, { value: 'smoke' }]);
+      expect(launchOpts.attributes).toEqual([
+        { key: 'env', value: 'prod' },
+        { value: 'smoke' },
+        AGENT_ATTRIBUTE,
+      ]);
     });
 
     test('description, mode, rerun, rerunOf come from the resolved config', async () => {
@@ -470,7 +495,7 @@ describe('config resolution', () => {
         attributes: [{ key: 'first', value: '1' }],
       });
       const firstOpts = first.RPClient.mock.results[0].value.startLaunch.mock.calls[0][0];
-      expect(firstOpts.attributes).toEqual([{ key: 'first', value: '1' }]);
+      expect(firstOpts.attributes).toEqual([{ key: 'first', value: '1' }, AGENT_ATTRIBUTE]);
 
       const second = await registerAndStart({
         apiKey: 'k',
@@ -478,7 +503,7 @@ describe('config resolution', () => {
         project: 'proj',
       });
       const secondOpts = second.RPClient.mock.results[0].value.startLaunch.mock.calls[0][0];
-      expect(secondOpts.attributes).toEqual([]);
+      expect(secondOpts.attributes).toEqual([AGENT_ATTRIBUTE]);
     });
 
     test('user-supplied config object is not mutated by the factory', () => {
@@ -619,10 +644,15 @@ describe('config resolution', () => {
       expect(args.launchOptions).toMatchObject({
         name: 'my-launch',
         description: 'desc',
-        attributes: [{ key: 'env', value: 'ci' }],
+        attributes: [{ key: 'env', value: 'ci' }, AGENT_ATTRIBUTE],
         mode: 'DEBUG',
         rerun: true,
         rerunOf: 'uuid-abc',
+      });
+      expect(args.agentInfo).toEqual({
+        name: pjson.name,
+        version: pjson.version,
+        framework_version: '4.2.6',
       });
       // The sync POST creates the launch, so options.id must stay unset there — it would
       // flip the client into join-only mode and skip the create.

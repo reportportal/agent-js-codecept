@@ -7,7 +7,14 @@
    no-restricted-syntax
 */
 
+// codeceptjs 4 is ESM: Jest can't load it.
+jest.mock('codeceptjs', () => ({ codecept: { version: () => '4.2.6' } }));
+
+const codeceptjs = require('codeceptjs');
+
+const { codecept } = codeceptjs;
 const { STATUSES } = require('@reportportal/client-javascript/constants');
+const pjson = require('@reportportal/agent-js-codecept/package.json');
 
 const {
   iterateMetaSteps,
@@ -17,6 +24,8 @@ const {
   errorMessage,
   runningAttempt,
   skipReason,
+  getAgentInfo,
+  getSystemAttribute,
 } = require('../src/utils');
 
 describe('runningAttempt', () => {
@@ -268,5 +277,59 @@ describe('snapshotMetaSteps', () => {
     expect(key({ actor: 'I', name: 'click', args: [] })).toBe(
       key({ actor: 'I', name: 'click', args: undefined, toString: () => 'I click' }),
     );
+  });
+});
+
+describe('getAgentInfo', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('returns agent name, version, and installed codeceptjs framework_version', () => {
+    expect(getAgentInfo()).toEqual({
+      name: pjson.name,
+      version: pjson.version,
+      framework_version: '4.2.6',
+    });
+  });
+
+  test('falls back to "not_set" when codeceptjs exports no codecept (unexpected module shape)', () => {
+    const saved = codeceptjs.codecept;
+    delete codeceptjs.codecept;
+    try {
+      expect(getAgentInfo().framework_version).toBe('not_set');
+    } finally {
+      codeceptjs.codecept = saved;
+    }
+  });
+
+  test('falls back to "not_set" when codecept.version is not a function', () => {
+    jest.replaceProperty(codeceptjs, 'codecept', { version: '4.2.6' });
+
+    expect(getAgentInfo().framework_version).toBe('not_set');
+  });
+
+  test('falls back to "not_set" when resolving framework version throws', () => {
+    jest.spyOn(codecept, 'version').mockImplementation(() => {
+      throw new Error('cannot read version');
+    });
+
+    expect(getAgentInfo().framework_version).toBe('not_set');
+  });
+
+  test('falls back to "not_set" when framework version is empty', () => {
+    jest.spyOn(codecept, 'version').mockReturnValue('');
+
+    expect(getAgentInfo().framework_version).toBe('not_set');
+  });
+});
+
+describe('getSystemAttribute', () => {
+  test('returns the system agent attribute with name and version', () => {
+    expect(getSystemAttribute()).toEqual({
+      key: 'agent',
+      value: `${pjson.name}|${pjson.version}`,
+      system: true,
+    });
   });
 });

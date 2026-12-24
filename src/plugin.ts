@@ -33,6 +33,8 @@ import {
   skipReason,
   suiteCodeRef,
   testCodeRef,
+  getAgentInfo,
+  getSystemAttribute,
 } from './utils';
 import { ReportingApi as ReportingApiImpl } from './reportingApi';
 import type {
@@ -173,6 +175,7 @@ class ReportPortalPlugin extends BaseReporter {
         const { launchId } = startLaunchSync({
           clientConfig: this.rpClientConfig(),
           launchOptions: this.launchStartOptions(),
+          agentInfo: getAgentInfo(),
         });
         this.mainLaunchId = launchId;
       } catch (err) {
@@ -630,7 +633,7 @@ class ReportPortalPlugin extends BaseReporter {
   private startLaunch(
     suiteTitle?: string,
   ): ClientResponse<StartLaunchResponse | StartLaunchOptions> {
-    this.rpClient = new RPClient(this.rpClientConfig());
+    this.rpClient = new RPClient(this.rpClientConfig(), getAgentInfo());
     return this.rpClient.startLaunch({
       // mainLaunchId: main's own call joins the launch it already POSTed via sync subprocess.
       // config.launchId: user-supplied launch or RP_LAUNCH_ID inherited at worker spawn.
@@ -655,7 +658,7 @@ class ReportPortalPlugin extends BaseReporter {
     return {
       name: this.config.launch || suiteTitle,
       description: this.config.description,
-      attributes: this.config.attributes,
+      attributes: [...this.config.attributes, getSystemAttribute()],
       rerun: this.config.rerun,
       rerunOf: this.config.rerunOf,
       mode: this.config.mode,
