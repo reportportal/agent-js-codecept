@@ -96,11 +96,13 @@ describe('errorMessage', () => {
   });
 
   test('falls back to cliMessage() for CodeceptJS assertion errors', () => {
-    const AssertionFailedError = require('codeceptjs/lib/assert/error');
-    const err = new AssertionFailedError(
-      { jar: 'web page', needle: 'missing', actual: 'text' },
-      'expected {{jar}} to include {{needle}}',
-    );
+    // CodeceptJS' AssertionFailedError has no `stack` and exposes `cliMessage()`. v4 is ESM,
+    // so requiring 'codeceptjs/lib/assert/error' from a CJS Jest file fails to parse; replicate
+    // the shape locally.
+    const err = Object.assign(new Error(), {
+      stack: undefined,
+      cliMessage: () => 'expected web page to include missing',
+    });
     expect(err.stack).toBeUndefined();
     expect(errorMessage(err)).toBe('expected web page to include missing');
   });

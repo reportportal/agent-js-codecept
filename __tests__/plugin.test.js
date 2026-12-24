@@ -78,6 +78,8 @@ const validConfig = {
 async function start() {
   jest.resetModules();
   const ctx = makeCodeceptStub();
+  jest.doMock('codeceptjs', () => ctx.codeceptjs);
+  // Also set on global so tests that mutate `global.codeceptjs.recorder.add` reach the same stub.
   global.codeceptjs = ctx.codeceptjs;
   const impl = makeRpClientImpl();
   require('@reportportal/client-javascript').mockImplementation(impl);

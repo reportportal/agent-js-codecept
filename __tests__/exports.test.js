@@ -63,6 +63,9 @@ function makeRpClientImpl() {
 function loadFromSrc() {
   jest.resetModules();
   const ctx = makeCodeceptStub();
+  jest.doMock('codeceptjs', () => ctx.codeceptjs);
+  // Mirror on the global so tests that mutate global.codeceptjs (recorder stubs, etc.) still
+  // reach the same stub the plugin received via require('codeceptjs').
   global.codeceptjs = ctx.codeceptjs;
   const RPClient = require('@reportportal/client-javascript');
   RPClient.mockImplementation(makeRpClientImpl());
@@ -91,6 +94,7 @@ describe('src/index exported module (TS `export =` shape)', () => {
   test('src/index re-exports the exact same factory function as src/plugin', () => {
     jest.resetModules();
     const ctx = makeCodeceptStub();
+    jest.doMock('codeceptjs', () => ctx.codeceptjs);
     global.codeceptjs = ctx.codeceptjs;
     const RPClient = require('@reportportal/client-javascript');
     RPClient.mockImplementation(makeRpClientImpl());

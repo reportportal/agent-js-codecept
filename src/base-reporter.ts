@@ -1,4 +1,6 @@
-const { event } = codeceptjs;
+import codeceptjsModule = require('codeceptjs');
+
+const { event } = codeceptjsModule;
 
 const EVENT_MAP = {
   onWorkersBegin: event.workers.before,

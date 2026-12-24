@@ -9,6 +9,7 @@ import {
   EVENTS,
 } from '@reportportal/client-javascript/constants';
 import type {
+  ReportPortalConfig,
   StartLaunchOptions,
   StartLaunchResponse,
   StartTestItemResponse,
@@ -19,8 +20,11 @@ import type {
   ClientResponse,
 } from '@reportportal/client-javascript/models';
 
+import codeceptjsModule = require('codeceptjs');
+
 import { BaseReporter } from './base-reporter';
 import { resolveConfig, requiredFields, shareLaunchId } from './config';
+import { startLaunchSync } from './sync-launch';
 import {
   snapshotMetaSteps,
   rpStatus,
@@ -56,13 +60,16 @@ import type {
 } from './models';
 
 const debug = createDebug('codeceptjs:reportportal');
-const { event, recorder } = codeceptjs;
+const { event, recorder } = codeceptjsModule;
 // share / support are untyped in CodeceptJS.
-const container = codeceptjs.container as typeof codeceptjs.container & {
+const container = codeceptjsModule.container as typeof codeceptjsModule.container & {
   share?: (data: Record<string, unknown>, options?: { local?: boolean }) => void;
   support?: (name: string) => unknown;
 };
-const output = codeceptjs.output as CodeceptOutput;
+const output = codeceptjsModule.output as CodeceptOutput;
+// store.outputDir is the CodeceptJS 4 location for the run's output directory; v3 keeps it only
+// on `global.output_dir`. Untyped in @types/codeceptjs, so narrow locally.
+const store = codeceptjsModule.store as typeof codeceptjsModule.store & { outputDir?: string };
 
 const LAUNCH_STATUS_KEY = 'RP_LAUNCH_STATUS';
 
@@ -78,15 +85,7 @@ const newSuiteState = (): SuiteState => ({
 const helpers = container.helpers() as Record<string, ScreenshotHelper>;
 let helper: ScreenshotHelper | undefined;
 
-const screenshotHelpers = [
-  'WebDriver',
-  'Protractor',
-  'Appium',
-  'Nightmare',
-  'Puppeteer',
-  'TestCafe',
-  'Playwright',
-];
+const screenshotHelpers = ['WebDriver', 'Appium', 'Puppeteer', 'Playwright'];
 
 for (const helperName of screenshotHelpers) {
   if (Object.keys(helpers).indexOf(helperName) > -1) {
@@ -131,6 +130,16 @@ class ReportPortalPlugin extends BaseReporter {
   // Keyed by test item tempId (tests and suites).
   private itemMetadata = new Map<string, ItemMetadata>();
 
+  // Launch UUID the main process POSTed synchronously in onWorkersBegin; main's rpClient.startLaunch
+  // uses it as options.id so the client joins the existing launch instead of creating a second one.
+  private mainLaunchId: string | undefined;
+
+  // Set on `workers.before`, cleared on `workers.result`. CodeceptJS 4 re-emits worker suite/test/step
+  // events on the main process's event.dispatcher; this flag gates every non-worker handler so they
+  // no-op on the main, preventing duplicate items and a second launch. v3 main never sees those
+  // events, so the flag stays false there.
+  private mainWorkersMode = false;
+
   constructor(config: PluginConfig) {
     const fullConfig = resolveConfig(config);
 
@@ -152,19 +161,45 @@ class ReportPortalPlugin extends BaseReporter {
   };
 
   onWorkersBegin() {
+    this.mainWorkersMode = true;
+    // User-supplied launchId (or inherited RP_LAUNCH_ID): both main and workers join it, and
+    // finishLaunch is gated off. No new POST needed.
+    if (!this.config.launchId) {
+      // CodeceptJS 4 spawns workers synchronously right after this handler returns, so the
+      // launch POST must finish before we return. A Node subprocess drives the async client in
+      // isolation. CodeceptJS 3 uses the same path for symmetry; its worker spawn happens via
+      // the recorder queue, so timing is unaffected.
+      try {
+        const { launchId } = startLaunchSync({
+          clientConfig: this.rpClientConfig(),
+          launchOptions: this.launchStartOptions(),
+        });
+        this.mainLaunchId = launchId;
+      } catch (err) {
+        output.error("Can't connect to ReportPortal, exiting...");
+        output.error(errorMessage(err as CodeceptError));
+        process.exit(1);
+        return;
+      }
+      shareLaunchId(this.mainLaunchId);
+    }
+    // Queue the main's own rpClient.startLaunch so this.launchObj is set for onWorkersEnd's
+    // finishLaunch. The call passes options.id (mainLaunchId for newly POSTed launches,
+    // config.launchId for user-supplied ones), so the client joins instead of re-POSTing.
     recorder.add(async () => {
-      const launchId = await this.connect();
-      shareLaunchId(launchId);
+      await this.connect();
     });
   }
 
   async onWorkersEnd(result: WorkersResult) {
+    this.mainWorkersMode = false;
     if (this.config.launchId) return;
     this.launchStatus = result.hasFailed ? STATUSES.FAILED : STATUSES.PASSED;
     await this.finishLaunch();
   }
 
   async onBegin() {
+    if (this.mainWorkersMode) return;
     this.registerReportingApiListeners();
 
     await this.connect();
@@ -195,6 +230,7 @@ class ReportPortalPlugin extends BaseReporter {
   // Not queued: test.skipped needs suite.tempId before a queued task would run. Safe because
   // suite.before comes after the previous suite's suite.after tasks ran.
   onSuiteBegin(suite: RpSuite) {
+    if (this.mainWorkersMode) return;
     this.suiteStates.set(suite, newSuiteState());
     this.suiteObj = this.startTestItem({
       title: suite.title,
@@ -206,6 +242,7 @@ class ReportPortalPlugin extends BaseReporter {
   }
 
   onTestBegin(test: RpTest) {
+    if (this.mainWorkersMode) return;
     const suiteState = test.parent && this.suiteStates.get(test.parent);
     if (suiteState) suiteState.anyStarted = true;
     recorder.add(async () => {
@@ -232,6 +269,7 @@ class ReportPortalPlugin extends BaseReporter {
   }
 
   onStepBegin(step: RpStep) {
+    if (this.mainWorkersMode) return;
     // Read now, not in the recorder task: by then later calls may have mutated the MetaSteps.
     const metaSteps = snapshotMetaSteps(step.metaStep as RpStep | null | undefined);
     const title = step.toString().slice(0, 300);
@@ -247,6 +285,7 @@ class ReportPortalPlugin extends BaseReporter {
   }
 
   onStepEnd(step: RpStep) {
+    if (this.mainWorkersMode) return;
     recorder.add(() => {
       const result = this.finishStep(step);
       if (this.stepObj && this.stepObj.tempId === step.tempId) this.stepObj = null;
@@ -255,6 +294,7 @@ class ReportPortalPlugin extends BaseReporter {
   }
 
   onStepFailed(step: RpStep) {
+    if (this.mainWorkersMode) return;
     for (const metaStep of this.openMetaSteps) {
       metaStep.status = STATUSES.FAILED;
     }
@@ -262,6 +302,7 @@ class ReportPortalPlugin extends BaseReporter {
   }
 
   onStepPassed() {
+    if (this.mainWorkersMode) return;
     for (const metaStep of this.openMetaSteps) {
       metaStep.status = STATUSES.PASSED;
     }
@@ -271,6 +312,7 @@ class ReportPortalPlugin extends BaseReporter {
   // Hook failures pass `hookName` and emit test.failed for every test of the suite,
   // including already passed ones.
   async onTestFailed(test: RpTest, err: CodeceptError, hookName?: string) {
+    if (this.mainWorkersMode) return;
     try {
       const attempt = runningAttempt(test);
       if (hookName) {
@@ -300,6 +342,7 @@ class ReportPortalPlugin extends BaseReporter {
   }
 
   onTestPassed(test: RpTest) {
+    if (this.mainWorkersMode) return;
     const attempt = runningAttempt(test);
     if (!test.tempId || !attempt.tempId || this.reportedTests.has(attempt)) return;
     this.reportedTests.add(attempt);
@@ -314,6 +357,7 @@ class ReportPortalPlugin extends BaseReporter {
   // Static skips (Scenario.skip, xScenario, Scenario.todo, Feature.skip) come only through this
   // event, and only with CodeceptJS's CLI reporter; onSuiteEnd covers the suites it misses.
   onTestSkipped(test: RpTest) {
+    if (this.mainWorkersMode) return;
     try {
       // Runtime this.skip(): left to test.failed. After a sync skip this event comes before the
       // recorder starts the steps scheduled earlier; they must start before the test finishes.
@@ -339,6 +383,7 @@ class ReportPortalPlugin extends BaseReporter {
 
   // After an After hook failure, also comes for tests that never started.
   onTestEnd(test: RpTest) {
+    if (this.mainWorkersMode) return;
     recorder.add(async () => {
       if (!test.tempId || test.tempId !== this.testObj?.tempId) return;
       debug(`closing ${this.openMetaSteps.length} metasteps for failed test`);
@@ -353,6 +398,7 @@ class ReportPortalPlugin extends BaseReporter {
 
   // Hook failures always come before suite.after, so every test can be classified here.
   onSuiteEnd(suite: RpSuite) {
+    if (this.mainWorkersMode) return;
     recorder.add(async () => {
       try {
         await this.reportUnfinishedTests(suite);
@@ -364,6 +410,7 @@ class ReportPortalPlugin extends BaseReporter {
   }
 
   async onEnd() {
+    if (this.mainWorkersMode) return;
     debug('Finishing launch...');
     try {
       // Before the launchId check: workers never finish the launch but own their suites.
@@ -583,18 +630,29 @@ class ReportPortalPlugin extends BaseReporter {
   private startLaunch(
     suiteTitle?: string,
   ): ClientResponse<StartLaunchResponse | StartLaunchOptions> {
-    this.rpClient = new RPClient({
-      apiKey: this.config.apiKey,
+    this.rpClient = new RPClient(this.rpClientConfig());
+    return this.rpClient.startLaunch({
+      // mainLaunchId: main's own call joins the launch it already POSTed via sync subprocess.
+      // config.launchId: user-supplied launch or RP_LAUNCH_ID inherited at worker spawn.
+      id: this.mainLaunchId ?? this.config.launchId,
+      ...this.launchStartOptions(suiteTitle),
+    });
+  }
+
+  private rpClientConfig(): ReportPortalConfig {
+    return {
+      apiKey: this.config.apiKey as string,
       endpoint: this.config.endpoint as string,
       project: this.config.project as string,
       launch: this.config.launch,
       debug: this.config.debug,
       restClientConfig: this.config.restClientConfig,
       skippedIsNotIssue: this.config.skippedIsNotIssue,
-    });
+    };
+  }
 
-    const options: StartLaunchOptions = {
-      id: this.config.launchId,
+  private launchStartOptions(suiteTitle?: string): StartLaunchOptions {
+    return {
       name: this.config.launch || suiteTitle,
       description: this.config.description,
       attributes: this.config.attributes,
@@ -602,8 +660,6 @@ class ReportPortalPlugin extends BaseReporter {
       rerunOf: this.config.rerunOf,
       mode: this.config.mode,
     };
-
-    return this.rpClient.startLaunch(options);
   }
 
   private async attachScreenshot(): Promise<Attachment | undefined> {
@@ -617,8 +673,16 @@ class ReportPortalPlugin extends BaseReporter {
       return undefined;
     }
 
-    const content = fs.readFileSync(path.join(output_dir, fileName));
-    fs.unlinkSync(path.join(output_dir, fileName));
+    // v4 sets store.outputDir; v3 (and v4 with noGlobals: true preserved globals) sets
+    // global.output_dir. Prefer store, fall back to the global.
+    const outputDir = store?.outputDir ?? (global as { output_dir?: string }).output_dir;
+    if (!outputDir) {
+      output.error("Couldn't attach screenshot: output dir is unknown");
+      return undefined;
+    }
+    const filePath = path.join(outputDir, fileName);
+    const content = fs.readFileSync(filePath);
+    fs.unlinkSync(filePath);
 
     return {
       name: 'failed.png',

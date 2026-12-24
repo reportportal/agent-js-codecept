@@ -21,7 +21,12 @@ When enabled this plugin sends information on test runs to ReportPortal server:
 npm i @reportportal/agent-js-codecept --save
 ```
 
-**Requires Node.js `>=16` and CodeceptJS `>=3.7.4 <4`.**
+**Requires Node.js `>=16` and CodeceptJS `>=3.7.5 <5`.**
+
+CodeceptJS 4 users must run on Node.js `>=22.12` (v4 is ESM-only; `require()` of ESM
+needs Node 22.12 or later). On v4 the plugin works both with and without
+`noGlobals: true`. For helpers or hooks that load **before** CodeceptJS boots, prefer
+the `./reportingApi` subpath entry (see [Importing from a helper file](#workers)).
 
 ## Configuration
 
@@ -111,10 +116,9 @@ reported as a single suite:
 npx codeceptjs run-workers 2 --suites
 ```
 
-`--suites` works in every supported CodeceptJS version; CodeceptJS 3.7.5 and later
-also accept `--by suite`. With the default split by test (and with `--by pool`), the tests of
-one `Feature` can run in different workers, and each worker reports its own copy
-of that suite.
+`--suites` (or the equivalent `--by suite`) keeps each `Feature` in a single worker.
+With the default split by test (and with `--by pool`), the tests of one `Feature` can
+run in different workers, and each worker reports its own copy of that suite.
 
 ## Retries, skipped tests and hook failures
 
@@ -251,13 +255,13 @@ AfterSuite(() => {
 
 `run-workers` splits work by test by default. Each worker reports its own copy of a suite, so suite metadata applies only to the copy in the worker that made the call. Use `--suites` to keep each suite in one worker. A `setLaunchStatus` call in any worker applies to the shared launch finished by the main process.
 
-> **Importing from a helper file.** Requiring `@reportportal/agent-js-codecept` from the package root loads the CodeceptJS plugin module, which reads `codeceptjs` globals at load time. If you need `ReportingApi` from a file that runs **before** CodeceptJS boots (for example a top-level test helper), use the subpath entry that does not pull in the plugin:
+> **Importing from a helper file.** Requiring `@reportportal/agent-js-codecept` from the package root loads the CodeceptJS plugin module, which pulls in `codeceptjs` via `require('codeceptjs')` at load time. If you need `ReportingApi` from a file that runs **before** `codeceptjs` can be resolved, use the subpath entry that does not pull in the plugin:
 >
 > ```js
 > const { ReportingApi } = require('@reportportal/agent-js-codecept/reportingApi');
 > ```
 >
-> Inside a test body (where CodeceptJS globals already exist) either import works.
+> Inside a test body (where `codeceptjs` is already installed and resolvable) either import works.
 
 Supported methods in this release: `addAttributes`, `setDescription`, `addSuiteAttributes`, `setSuiteDescription`, `setTestCaseId`, `setSuiteTestCaseId`, `setStatus`, `setSuiteStatus`, `setLaunchStatus`, `log`, `suiteLog`, `launchLog`.
 

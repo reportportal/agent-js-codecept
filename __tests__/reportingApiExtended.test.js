@@ -102,6 +102,7 @@ function makeRpClientImpl() {
 function loadFromSrc(stubOptions) {
   jest.resetModules();
   const ctx = makeCodeceptStub(stubOptions);
+  jest.doMock('codeceptjs', () => ctx.codeceptjs);
   global.codeceptjs = ctx.codeceptjs;
   const impl = makeRpClientImpl();
   require('@reportportal/client-javascript').mockImplementation(impl);

@@ -72,6 +72,7 @@ function makeRpClientImpl() {
 function loadFromSrc(ClientImpl = makeRpClientImpl()) {
   jest.resetModules();
   const ctx = makeCodeceptStub();
+  jest.doMock('codeceptjs', () => ctx.codeceptjs);
   global.codeceptjs = ctx.codeceptjs;
   const RPClient = require('@reportportal/client-javascript');
   RPClient.mockImplementation(ClientImpl);
@@ -567,9 +568,15 @@ describe('secondary entry point ./reportingApi does not load the plugin', () => 
     expect(typeof reportingApi.ReportingApi.setSuiteDescription).toBe('function');
   });
 
-  test('requiring ../src without global.codeceptjs throws (proves the two entry points are independent)', () => {
+  test('requiring ../src throws when codeceptjs cannot be loaded (proves the two entry points are independent)', () => {
     jest.resetModules();
     expect(global.codeceptjs).toBeUndefined();
+    // Simulate codeceptjs being unresolvable (e.g. not installed): the plugin entry point fails,
+    // but ./reportingApi above still loads.
+    jest.doMock('codeceptjs', () => {
+      throw new Error('cannot resolve codeceptjs');
+    });
     expect(() => require('../src')).toThrow();
+    jest.dontMock('codeceptjs');
   });
 });

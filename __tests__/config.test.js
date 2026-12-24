@@ -100,7 +100,13 @@ function makeRpClientImpl() {
 function loadPlugin() {
   jest.resetModules();
   const ctx = makeCodeceptStub();
+  jest.doMock('codeceptjs', () => ctx.codeceptjs);
   global.codeceptjs = ctx.codeceptjs;
+  // onWorkersBegin spawns a Node subprocess to POST /launch synchronously. In unit tests we
+  // short-circuit that to a fixed id matching the RPClient mock's launch response.
+  jest.doMock('../src/sync-launch', () => ({
+    startLaunchSync: jest.fn(() => ({ launchId: 'launch-1' })),
+  }));
 
   // Re-require the mocked client AFTER resetModules so we grab the
   // fresh jest.fn() that will be used by the fresh plugin require.
@@ -108,7 +114,9 @@ function loadPlugin() {
   RPClient.mockImplementation(makeRpClientImpl());
 
   const factory = require('../src');
-  return { ...ctx, RPClient, factory };
+  // eslint-disable-next-line import/no-unresolved
+  const { startLaunchSync } = require('../src/sync-launch');
+  return { ...ctx, RPClient, factory, startLaunchSync };
 }
 
 async function registerAndStart(config, { fireBefore = true } = {}) {
@@ -528,7 +536,9 @@ describe('config resolution', () => {
       await fire(ctx, workers.result, { hasFailed: true });
       const [client] = clientCalls(ctx);
       expect(client.startLaunch).toHaveBeenCalledTimes(1);
-      expect(client.startLaunch.mock.calls[0][0].id).toBeUndefined();
+      // Main joins the launch it just POSTed via the sync subprocess. The id is the UUID the
+      // subprocess returned (stubbed to 'launch-1' in loadPlugin), not config.launchId.
+      expect(client.startLaunch.mock.calls[0][0].id).toBe('launch-1');
       expect(client.finishLaunch).toHaveBeenCalledTimes(1);
       expect(client.finishLaunch.mock.calls[0][1].status).toBe('failed');
     });
@@ -570,13 +580,10 @@ describe('config resolution', () => {
       const exit = jest.spyOn(process, 'exit').mockImplementation(() => undefined);
       try {
         const ctx = await registerAndStart(config, { fireBefore: false });
-        ctx.RPClient.mockImplementation((options) => ({
-          ...makeRpClientImpl()(options),
-          startLaunch: jest.fn(() => ({
-            tempId: 'launch-tmp',
-            promise: Promise.reject(new Error('ECONNREFUSED')),
-          })),
-        }));
+        // The sync subprocess is what connects on onWorkersBegin; simulate its failure.
+        ctx.startLaunchSync.mockImplementationOnce(() => {
+          throw new Error('ECONNREFUSED');
+        });
 
         await fire(ctx, ctx.codeceptjs.event.workers.before);
 
@@ -585,6 +592,80 @@ describe('config resolution', () => {
       } finally {
         exit.mockRestore();
       }
+    });
+
+    test('startLaunchSync is called with the plugin config and launch options', async () => {
+      const ctx = await registerAndStart(
+        {
+          ...config,
+          launch: 'my-launch',
+          description: 'desc',
+          attributes: [{ key: 'env', value: 'ci' }],
+          mode: 'DEBUG',
+          rerun: true,
+          rerunOf: 'uuid-abc',
+        },
+        { fireBefore: false },
+      );
+      await fire(ctx, ctx.codeceptjs.event.workers.before);
+
+      expect(ctx.startLaunchSync).toHaveBeenCalledTimes(1);
+      const [args] = ctx.startLaunchSync.mock.calls[0];
+      expect(args.clientConfig).toMatchObject({
+        apiKey: 'k',
+        endpoint: 'https://rp/api/v1',
+        project: 'proj',
+      });
+      expect(args.launchOptions).toMatchObject({
+        name: 'my-launch',
+        description: 'desc',
+        attributes: [{ key: 'env', value: 'ci' }],
+        mode: 'DEBUG',
+        rerun: true,
+        rerunOf: 'uuid-abc',
+      });
+      // The sync POST creates the launch, so options.id must stay unset there — it would
+      // flip the client into join-only mode and skip the create.
+      expect(args.launchOptions.id).toBeUndefined();
+    });
+
+    test('user-supplied launchId skips the sync POST and still joins', async () => {
+      const ctx = await registerAndStart(
+        { ...config, launchId: 'user-launch' },
+        {
+          fireBefore: false,
+        },
+      );
+      await fire(ctx, ctx.codeceptjs.event.workers.before);
+      await fire(ctx, ctx.codeceptjs.event.workers.result, { hasFailed: false });
+
+      expect(ctx.startLaunchSync).not.toHaveBeenCalled();
+      const [client] = clientCalls(ctx);
+      expect(client.startLaunch.mock.calls[0][0].id).toBe('user-launch');
+      expect(client.finishLaunch).not.toHaveBeenCalled();
+    });
+
+    test('mainWorkersMode gates re-emitted worker events on main', async () => {
+      // CodeceptJS 4 re-emits worker suite/test/step events on the main's dispatcher. The guard
+      // flag must keep the main plugin from creating a duplicate item tree.
+      const ctx = await registerAndStart(config, { fireBefore: false });
+      await fire(ctx, ctx.codeceptjs.event.workers.before);
+      const [client] = clientCalls(ctx);
+      const startsAfterWorkersBegin = client.startTestItem.mock.calls.length;
+
+      const suite = { title: 'FromWorker', tests: [] };
+      const test = { title: 'wt', parent: suite };
+      await fire(ctx, ctx.codeceptjs.event.suite.before, suite);
+      await fire(ctx, ctx.codeceptjs.event.test.before, test);
+      await fire(ctx, ctx.codeceptjs.event.test.passed, test);
+      await fire(ctx, ctx.codeceptjs.event.suite.after, suite);
+
+      expect(client.startTestItem.mock.calls.length).toBe(startsAfterWorkersBegin);
+      expect(client.finishTestItem).not.toHaveBeenCalled();
+
+      // After workers.result the flag clears — normal non-workers runs are unaffected.
+      await fire(ctx, ctx.codeceptjs.event.workers.result, { hasFailed: false });
+      expect(client.finishLaunch).toHaveBeenCalledTimes(1);
     });
   });
 
