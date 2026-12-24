@@ -29,6 +29,8 @@ import {
   skipReason,
   suiteCodeRef,
   testCodeRef,
+  getAgentInfo,
+  getSystemAttribute,
 } from './utils';
 import { ReportingApi as ReportingApiImpl } from './reportingApi';
 import type {
@@ -583,21 +585,27 @@ class ReportPortalPlugin extends BaseReporter {
   private startLaunch(
     suiteTitle?: string,
   ): ClientResponse<StartLaunchResponse | StartLaunchOptions> {
-    this.rpClient = new RPClient({
-      apiKey: this.config.apiKey,
-      endpoint: this.config.endpoint as string,
-      project: this.config.project as string,
-      launch: this.config.launch,
-      debug: this.config.debug,
-      restClientConfig: this.config.restClientConfig,
-      skippedIsNotIssue: this.config.skippedIsNotIssue,
-    });
+    const agentInfo = getAgentInfo();
+    const systemAttribute = getSystemAttribute();
+
+    this.rpClient = new RPClient(
+      {
+        apiKey: this.config.apiKey,
+        endpoint: this.config.endpoint as string,
+        project: this.config.project as string,
+        launch: this.config.launch,
+        debug: this.config.debug,
+        restClientConfig: this.config.restClientConfig,
+        skippedIsNotIssue: this.config.skippedIsNotIssue,
+      },
+      agentInfo,
+    );
 
     const options: StartLaunchOptions = {
       id: this.config.launchId,
       name: this.config.launch || suiteTitle,
       description: this.config.description,
-      attributes: this.config.attributes,
+      attributes: [...this.config.attributes, systemAttribute],
       rerun: this.config.rerun,
       rerunOf: this.config.rerunOf,
       mode: this.config.mode,

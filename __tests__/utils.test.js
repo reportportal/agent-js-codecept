@@ -7,7 +7,9 @@
    no-restricted-syntax
 */
 
+const { codecept } = require('codeceptjs');
 const { STATUSES } = require('@reportportal/client-javascript/constants');
+const pjson = require('@reportportal/agent-js-codecept/package.json');
 
 const {
   iterateMetaSteps,
@@ -17,6 +19,8 @@ const {
   errorMessage,
   runningAttempt,
   skipReason,
+  getAgentInfo,
+  getSystemAttribute,
 } = require('../src/utils');
 
 describe('runningAttempt', () => {
@@ -266,5 +270,43 @@ describe('snapshotMetaSteps', () => {
     expect(key({ actor: 'I', name: 'click', args: [] })).toBe(
       key({ actor: 'I', name: 'click', args: undefined, toString: () => 'I click' }),
     );
+  });
+});
+
+describe('getAgentInfo', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('returns agent name, version, and installed codeceptjs framework_version', () => {
+    expect(getAgentInfo()).toEqual({
+      name: pjson.name,
+      version: pjson.version,
+      framework_version: codecept.version(),
+    });
+  });
+
+  test('falls back to "not_set" when resolving framework version throws', () => {
+    jest.spyOn(codecept, 'version').mockImplementation(() => {
+      throw new Error('cannot read version');
+    });
+
+    expect(getAgentInfo().framework_version).toBe('not_set');
+  });
+
+  test('falls back to "not_set" when framework version is empty', () => {
+    jest.spyOn(codecept, 'version').mockReturnValue('');
+
+    expect(getAgentInfo().framework_version).toBe('not_set');
+  });
+});
+
+describe('getSystemAttribute', () => {
+  test('returns the system agent attribute with name and version', () => {
+    expect(getSystemAttribute()).toEqual({
+      key: 'agent',
+      value: `${pjson.name}|${pjson.version}`,
+      system: true,
+    });
   });
 });
