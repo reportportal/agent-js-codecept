@@ -77,6 +77,10 @@ To use this plugin you need to provide the following info:
 - `launchId`: (optional) ID of an already existing launch to report into. It must be in `IN_PROGRESS` status, and the agent does not finish it. With `run-workers`, the agent starts one launch and shares it across workers by itself.
 - `skippedIsNotIssue`: (optional) if `true`, skipped tests are not marked as _To Investigate_ and do not count as defects. Defaults to `false`. When enabled, the launch gets the `skippedIssue: false` system attribute.
 - `restClientConfig`: (optional) opaque object forwarded verbatim to the ReportPortal HTTP client. Use it to configure HTTP transport such as proxy, timeout, retry, and custom headers. See [`@reportportal/client-javascript` README](https://github.com/reportportal/client-javascript#http-client-options) for the accepted shape.
+- `headers`: (optional) custom headers for the ReportPortal HTTP client
+- `launchUuidPrint`: (optional) if `true`, prints the UUID of the started launch. Defaults to `false`.
+- `launchUuidPrintOutput`: (optional) where to print it: `'STDOUT'` (default), `'STDERR'`, `'FILE'` or `'ENVIRONMENT'`
+- `isLaunchMergeRequired`: (optional) if `true`, saves the launch UUID to a file, so that the launches can be merged later with the client's `mergeLaunches` method. Defaults to `false`.
 
 ### Environment variables
 
@@ -119,6 +123,14 @@ npx codeceptjs run-workers 2 --suites
 `--suites` (or the equivalent `--by suite`) keeps each `Feature` in a single worker.
 With the default split by test (and with `--by pool`), the tests of one `Feature` can
 run in different workers, and each worker reports its own copy of that suite.
+
+If you start workers from your own script, call `bootstrapAll()` before `run()`. The agent starts the
+shared launch there; without it, on CodeceptJS 4 each worker reports its own launch.
+
+```js
+await workers.bootstrapAll();
+await workers.run();
+```
 
 ## Retries, skipped tests and hook failures
 

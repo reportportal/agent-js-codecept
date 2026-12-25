@@ -9,10 +9,12 @@
 jest.mock('@reportportal/client-javascript', () => jest.fn());
 
 function makeCodeceptStub() {
+  const codeceptConfig = {};
   const handlers = new Map();
   return {
     handlers,
     codeceptjs: {
+      config: { get: () => codeceptConfig },
       event: {
         dispatcher: {
           on: (name, listener) => {
@@ -20,7 +22,8 @@ function makeCodeceptStub() {
             handlers.get(name).push(listener);
           },
         },
-        all: { before: 'event.all.before', result: 'event.all.result' },
+        all: { before: 'event.all.before', after: 'event.all.after', result: 'event.all.result' },
+        hook: { failed: 'event.hook.failed' },
         workers: { before: 'event.workers.before', result: 'event.workers.result' },
         suite: { before: 'event.suite.before', after: 'event.suite.after' },
         test: {
@@ -37,7 +40,11 @@ function makeCodeceptStub() {
           passed: 'event.step.passed',
         },
       },
-      recorder: { add: (fn) => (typeof fn === 'function' ? fn() : undefined) },
+      recorder: {
+        add: (fn) => (typeof fn === 'function' ? fn() : undefined),
+        isRunning: () => true,
+        start: () => {},
+      },
       output: {
         log: () => {},
         debug: () => {},
@@ -64,8 +71,7 @@ function loadFromSrc() {
   jest.resetModules();
   const ctx = makeCodeceptStub();
   jest.doMock('codeceptjs', () => ctx.codeceptjs);
-  // Mirror on the global so tests that mutate global.codeceptjs (recorder stubs, etc.) still
-  // reach the same stub the plugin received via require('codeceptjs').
+  // Some tests change the global stub
   global.codeceptjs = ctx.codeceptjs;
   const RPClient = require('@reportportal/client-javascript');
   RPClient.mockImplementation(makeRpClientImpl());
@@ -137,6 +143,7 @@ describe('src/index exported module (TS `export =` shape)', () => {
       'event.step.after',
       'event.step.failed',
       'event.step.passed',
+      'event.hook.failed',
     ];
     for (const name of expectedEvents) {
       expect(ctx.handlers.get(name)).toBeDefined();

@@ -14,10 +14,12 @@ const pkg = require('../package.json');
 jest.mock('@reportportal/client-javascript', () => jest.fn());
 
 function makeCodeceptStub({ helpers = {}, store } = {}) {
+  const codeceptConfig = {};
   const handlers = new Map();
   return {
     handlers,
     codeceptjs: {
+      config: { get: () => codeceptConfig },
       event: {
         dispatcher: {
           on: (name, listener) => {
@@ -26,7 +28,8 @@ function makeCodeceptStub({ helpers = {}, store } = {}) {
           },
         },
         emit: () => {},
-        all: { before: 'event.all.before', result: 'event.all.result' },
+        all: { before: 'event.all.before', after: 'event.all.after', result: 'event.all.result' },
+        hook: { failed: 'event.hook.failed' },
         workers: { before: 'event.workers.before', result: 'event.workers.result' },
         suite: { before: 'event.suite.before', after: 'event.suite.after' },
         test: {
@@ -43,7 +46,11 @@ function makeCodeceptStub({ helpers = {}, store } = {}) {
           passed: 'event.step.passed',
         },
       },
-      recorder: { add: (fn) => (typeof fn === 'function' ? fn() : undefined) },
+      recorder: {
+        add: (fn) => (typeof fn === 'function' ? fn() : undefined),
+        isRunning: () => true,
+        start: () => {},
+      },
       output: {
         log: () => {},
         debug: () => {},
@@ -76,10 +83,6 @@ function loadFromSrc(stubOptions) {
   jest.resetModules();
   const ctx = makeCodeceptStub(stubOptions);
   jest.doMock('codeceptjs', () => ctx.codeceptjs);
-  // Short-circuit the sync-POST subprocess so loads that go through onWorkersBegin don't spawn.
-  jest.doMock('../src/sync-launch', () => ({
-    startLaunchSync: jest.fn(() => ({ launchId: 'launch-1' })),
-  }));
   const impl = makeRpClientImpl();
   require('@reportportal/client-javascript').mockImplementation(impl);
   const mod = require('../src');
@@ -100,9 +103,7 @@ function cleanupProcessListeners() {
   }
 }
 
-// fs.readFileSync is also hit by @reportportal/client-javascript's findPackageJson during import,
-// so a blanket spy breaks module loading. Only intercept reads/unlinks whose path ends with the
-// expected screenshot file; everything else falls through to the real implementation.
+// Mock only the screenshot file
 function mockFakePngFs() {
   const realRead = fs.readFileSync;
   const realUnlink = fs.unlinkSync;
@@ -210,7 +211,7 @@ describe('output dir resolution for attachScreenshot', () => {
   };
 
   const savingHelper = () => ({ saveScreenshot: jest.fn(() => Promise.resolve()) });
-  // path.join uses posix separators in CI; the screenshot file name is helpers.now() + .png.
+  // helpers.now() names the screenshot
   const EXPECTED_FILE = '1700000000000.png';
 
   let pngReads;
@@ -254,7 +255,7 @@ describe('output dir resolution for attachScreenshot', () => {
     });
     expect(pngReads).toEqual([`/from-store/${EXPECTED_FILE}`]);
     expect(pngUnlinks).toEqual([`/from-store/${EXPECTED_FILE}`]);
-    // The attachment reached rpClient.sendLog as the third argument on the failed step.
+    // The screenshot is on the step
     const stepLog = rp.sendLog.mock.calls.find(([id]) => id === step.tempId);
     expect(stepLog).toBeDefined();
     expect(stepLog[2]).toEqual(expect.objectContaining({ name: 'failed.png', type: 'image/png' }));
@@ -287,7 +288,7 @@ describe('output dir resolution for attachScreenshot', () => {
     });
     expect(pngReads).toEqual([]);
     expect(pngUnlinks).toEqual([]);
-    // The error log for the failed step still goes out, just without an attachment.
+    // The error log is still sent
     const stepLog = rp.sendLog.mock.calls.find(([id]) => id === step.tempId);
     expect(stepLog).toBeDefined();
     expect(stepLog[2]).toBeUndefined();
@@ -316,6 +317,7 @@ describe('framework API source: require("codeceptjs"), not the global object', (
       'event.step.after',
       'event.step.failed',
       'event.step.passed',
+      'event.hook.failed',
     ];
     for (const name of registered) {
       expect(env.handlers.get(name)).toBeDefined();
@@ -334,6 +336,7 @@ describe('framework API source: require("codeceptjs"), not the global object', (
           },
         },
         all: { before: 'other.all.before', result: 'other.all.result' },
+        hook: { failed: 'other.hook.failed' },
         workers: { before: 'other.workers.before', result: 'other.workers.result' },
         suite: { before: 'other.suite.before', after: 'other.suite.after' },
         test: {
@@ -350,14 +353,18 @@ describe('framework API source: require("codeceptjs"), not the global object', (
           passed: 'other.step.passed',
         },
       },
-      recorder: { add: (fn) => (typeof fn === 'function' ? fn() : undefined) },
+      recorder: {
+        add: (fn) => (typeof fn === 'function' ? fn() : undefined),
+        isRunning: () => true,
+        start: () => {},
+      },
       output: { log: () => {}, debug: () => {}, error: () => {}, print: () => {} },
       container: { helpers: () => ({}) },
     };
 
     const env = loadFromSrc();
     env.mod(validConfig);
-    // Handlers landed on the `require('codeceptjs')` stub's dispatcher, not the global's.
+    // Handlers use the required module
     expect(env.handlers.get('event.all.before')).toBeDefined();
     expect(otherHandlers.size).toBe(0);
   });
@@ -365,7 +372,7 @@ describe('framework API source: require("codeceptjs"), not the global object', (
   test('BaseReporter also binds via require("codeceptjs") (same source as the plugin)', async () => {
     const env = loadFromSrc();
     env.mod(validConfig);
-    // BaseReporter wires every EVENT_MAP entry on module load; workers.before is the v4 hook.
+    // One listener per event
     expect(env.handlers.get('event.workers.before')).toBeDefined();
     expect(env.handlers.get('event.workers.before').length).toBe(1);
     expect(env.handlers.get('event.workers.result')).toBeDefined();

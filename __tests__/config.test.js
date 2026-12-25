@@ -28,6 +28,7 @@ function clearRpEnv() {
 }
 
 function makeCodeceptStub() {
+  const codeceptConfig = {};
   const handlers = new Map();
   const event = {
     dispatcher: {
@@ -36,7 +37,8 @@ function makeCodeceptStub() {
         handlers.get(name).push(listener);
       },
     },
-    all: { before: 'event.all.before', result: 'event.all.result' },
+    all: { before: 'event.all.before', after: 'event.all.after', result: 'event.all.result' },
+    hook: { failed: 'event.hook.failed' },
     workers: { before: 'event.workers.before', result: 'event.workers.result' },
     emit: () => {},
     suite: { before: 'event.suite.before', after: 'event.suite.after' },
@@ -57,6 +59,8 @@ function makeCodeceptStub() {
 
   const recorder = {
     add: (fn) => (typeof fn === 'function' ? fn() : undefined),
+    isRunning: () => true,
+    start: () => {},
   };
 
   const output = {
@@ -71,6 +75,7 @@ function makeCodeceptStub() {
   return {
     handlers,
     codeceptjs: {
+      config: { get: () => codeceptConfig },
       codecept: { version: () => '4.2.6' },
       event,
       recorder,
@@ -110,21 +115,12 @@ function loadPlugin() {
   const ctx = makeCodeceptStub();
   jest.doMock('codeceptjs', () => ctx.codeceptjs);
   global.codeceptjs = ctx.codeceptjs;
-  // onWorkersBegin spawns a Node subprocess to POST /launch synchronously. In unit tests we
-  // short-circuit that to a fixed id matching the RPClient mock's launch response.
-  jest.doMock('../src/sync-launch', () => ({
-    startLaunchSync: jest.fn(() => ({ launchId: 'launch-1' })),
-  }));
-
-  // Re-require the mocked client AFTER resetModules so we grab the
-  // fresh jest.fn() that will be used by the fresh plugin require.
+  // Get the mock after resetModules
   const RPClient = require('@reportportal/client-javascript');
   RPClient.mockImplementation(makeRpClientImpl());
 
   const factory = require('../src');
-  // eslint-disable-next-line import/no-unresolved
-  const { startLaunchSync } = require('../src/sync-launch');
-  return { ...ctx, RPClient, factory, startLaunchSync };
+  return { ...ctx, RPClient, factory };
 }
 
 async function registerAndStart(config, { fireBefore = true } = {}) {
@@ -332,6 +328,7 @@ describe('config resolution', () => {
         project: 'proj',
         launch: 'my-launch',
         debug: true,
+        restClientConfig: { timeout: 1000 },
       });
       const args = RPClient.mock.calls[0][0];
       expect(args.apiKey).toBe('k');
@@ -339,7 +336,7 @@ describe('config resolution', () => {
       expect(args.project).toBe('proj');
       expect(args.launch).toBe('my-launch');
       expect(args.debug).toBe(true);
-      expect(args).toHaveProperty('restClientConfig');
+      expect(args.restClientConfig).toEqual({ timeout: 1000 });
     });
 
     test('debug defaults to false when not provided', async () => {
@@ -381,6 +378,22 @@ describe('config resolution', () => {
         version: pjson.version,
         framework_version: expect.stringMatching(/^\d+\.\d+\.\d+/),
       });
+    });
+  });
+
+  describe('client options passthrough', () => {
+    const required = { apiKey: 'k', endpoint: 'https://rp/api/v1', project: 'proj' };
+
+    test('client options are passed to RPClient', async () => {
+      const options = {
+        headers: { 'x-custom': '1' },
+        launchUuidPrint: true,
+        launchUuidPrintOutput: 'STDERR',
+        isLaunchMergeRequired: true,
+      };
+      const { RPClient } = await registerAndStart({ ...required, ...options });
+
+      expect(RPClient.mock.calls[0][0]).toMatchObject(options);
     });
   });
 
@@ -547,6 +560,11 @@ describe('config resolution', () => {
       for (const h of ctx.handlers.get(name) || []) await h(...args);
     }
 
+    async function startWorkers(ctx) {
+      await ctx.codeceptjs.config.get().bootstrapAll();
+      await fire(ctx, ctx.codeceptjs.event.workers.before);
+    }
+
     function clientCalls(ctx) {
       return ctx.RPClient.mock.results.map((r) => r.value);
     }
@@ -555,15 +573,13 @@ describe('config resolution', () => {
       const ctx = await registerAndStart(config, { fireBefore: false });
       const { workers } = ctx.codeceptjs.event;
 
-      await fire(ctx, workers.before);
+      await startWorkers(ctx);
       expect(process.env.RP_LAUNCH_ID).toBe('launch-1');
 
       await fire(ctx, workers.result, { hasFailed: true });
       const [client] = clientCalls(ctx);
       expect(client.startLaunch).toHaveBeenCalledTimes(1);
-      // Main joins the launch it just POSTed via the sync subprocess. The id is the UUID the
-      // subprocess returned (stubbed to 'launch-1' in loadPlugin), not config.launchId.
-      expect(client.startLaunch.mock.calls[0][0].id).toBe('launch-1');
+      expect(client.startLaunch.mock.calls[0][0].id).toBeUndefined();
       expect(client.finishLaunch).toHaveBeenCalledTimes(1);
       expect(client.finishLaunch.mock.calls[0][1].status).toBe('failed');
     });
@@ -571,7 +587,7 @@ describe('config resolution', () => {
     test('passed run finishes the launch as passed', async () => {
       const ctx = await registerAndStart(config, { fireBefore: false });
       const { workers } = ctx.codeceptjs.event;
-      await fire(ctx, workers.before);
+      await startWorkers(ctx);
       await fire(ctx, workers.result, { hasFailed: false });
       expect(clientCalls(ctx)[0].finishLaunch.mock.calls[0][1].status).toBe('passed');
     });
@@ -589,7 +605,7 @@ describe('config resolution', () => {
       process.env.RP_LAUNCH_ID = 'external-launch-123';
       const ctx = await registerAndStart(config, { fireBefore: false });
       const { workers } = ctx.codeceptjs.event;
-      await fire(ctx, workers.before);
+      await startWorkers(ctx);
       await fire(ctx, workers.result, { hasFailed: false });
       expect(clientCalls(ctx)[0].finishLaunch).not.toHaveBeenCalled();
     });
@@ -602,84 +618,143 @@ describe('config resolution', () => {
     });
 
     test('main exits and shares no launch id when it cannot connect', async () => {
-      const exit = jest.spyOn(process, 'exit').mockImplementation(() => undefined);
+      const exit = jest.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process exited');
+      });
       try {
         const ctx = await registerAndStart(config, { fireBefore: false });
-        // The sync subprocess is what connects on onWorkersBegin; simulate its failure.
-        ctx.startLaunchSync.mockImplementationOnce(() => {
-          throw new Error('ECONNREFUSED');
-        });
+        const errors = [];
+        ctx.codeceptjs.output.error = (message) => errors.push(message);
+        ctx.RPClient.mockImplementation(() => ({
+          startLaunch: () => ({ promise: Promise.reject(new Error('ECONNREFUSED')) }),
+        }));
 
-        await fire(ctx, ctx.codeceptjs.event.workers.before);
+        await expect(ctx.codeceptjs.config.get().bootstrapAll()).rejects.toThrow('process exited');
 
         expect(exit).toHaveBeenCalledWith(1);
+        expect(errors).toEqual([
+          "Can't connect to ReportPortal, exiting...",
+          expect.stringContaining('ECONNREFUSED'),
+        ]);
         expect(process.env.RP_LAUNCH_ID).toBeUndefined();
       } finally {
         exit.mockRestore();
       }
     });
 
-    test('startLaunchSync is called with the plugin config and launch options', async () => {
-      const ctx = await registerAndStart(
-        {
-          ...config,
-          launch: 'my-launch',
-          description: 'desc',
-          attributes: [{ key: 'env', value: 'ci' }],
-          mode: 'DEBUG',
-          rerun: true,
-          rerunOf: 'uuid-abc',
-        },
-        { fireBefore: false },
-      );
-      await fire(ctx, ctx.codeceptjs.event.workers.before);
+    test('the launch id is shared when bootstrapAll resolves', async () => {
+      const ctx = await registerAndStart(config, { fireBefore: false });
+      ctx.codeceptjs.recorder.add = jest.fn();
 
-      expect(ctx.startLaunchSync).toHaveBeenCalledTimes(1);
-      const [args] = ctx.startLaunchSync.mock.calls[0];
-      expect(args.clientConfig).toMatchObject({
-        apiKey: 'k',
-        endpoint: 'https://rp/api/v1',
-        project: 'proj',
-      });
-      expect(args.launchOptions).toMatchObject({
-        name: 'my-launch',
-        description: 'desc',
-        attributes: [{ key: 'env', value: 'ci' }, AGENT_ATTRIBUTE],
-        mode: 'DEBUG',
-        rerun: true,
-        rerunOf: 'uuid-abc',
-      });
-      expect(args.agentInfo).toEqual({
-        name: pjson.name,
-        version: pjson.version,
-        framework_version: '4.2.6',
-      });
-      // The sync POST creates the launch, so options.id must stay unset there — it would
-      // flip the client into join-only mode and skip the create.
-      expect(args.launchOptions.id).toBeUndefined();
+      await ctx.codeceptjs.config.get().bootstrapAll();
+
+      expect(process.env.RP_LAUNCH_ID).toBe('launch-1');
+      expect(ctx.codeceptjs.recorder.add).not.toHaveBeenCalled();
     });
 
-    test('user-supplied launchId skips the sync POST and still joins', async () => {
+    test('bootstrapAll is a native async function', async () => {
+      const ctx = await registerAndStart(config, { fireBefore: false });
+      const { bootstrapAll } = ctx.codeceptjs.config.get();
+
+      // Older CodeceptJS awaits only these
+      expect(bootstrapAll[Symbol.toStringTag]).toBe('AsyncFunction');
+    });
+
+    test('the bootstrapAll of the user runs before the launch starts', async () => {
+      const ctx = loadPlugin();
+      const userHook = jest.fn(async () => {
+        expect(ctx.RPClient).not.toHaveBeenCalled();
+      });
+      ctx.codeceptjs.config.get().bootstrapAll = userHook;
+      ctx.factory(config);
+
+      await startWorkers(ctx);
+
+      expect(userHook).toHaveBeenCalledTimes(1);
+      expect(clientCalls(ctx)[0].startLaunch).toHaveBeenCalledTimes(1);
+    });
+
+    test('no launch is started when the bootstrapAll of the user fails', async () => {
+      const ctx = loadPlugin();
+      ctx.codeceptjs.config.get().bootstrapAll = async () => {
+        throw new Error('user hook failed');
+      };
+      ctx.factory(config);
+
+      await expect(ctx.codeceptjs.config.get().bootstrapAll()).rejects.toThrow('user hook failed');
+
+      expect(ctx.RPClient).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['a worker waits', 'launch-1', false],
+      ['a plain run does not wait', undefined, true],
+    ])('%s for the test results at the suite end', async (_, launchId, expected) => {
+      const ctx = await registerAndStart({ ...config, launchId });
+      const { suite: suiteEvent, test: testEvent } = ctx.codeceptjs.event;
+      const [client] = clientCalls(ctx);
+      let answer;
+      client.finishTestItem.mockReturnValue({
+        promise: new Promise((resolve) => {
+          answer = resolve;
+        }),
+      });
+      const suite = { title: 'S', tests: [] };
+      const testItem = { title: 't', parent: suite };
+      suite.tests.push(testItem);
+      await fire(ctx, suiteEvent.before, suite);
+      await fire(ctx, testEvent.before, testItem);
+      await fire(ctx, testEvent.passed, testItem);
+
+      let suiteEnded = false;
+      const tasks = [];
+      ctx.codeceptjs.recorder.add = (fn) => tasks.push(fn);
+      await fire(ctx, suiteEvent.after, suite);
+      const ending = tasks[0]().then(() => {
+        suiteEnded = true;
+      });
+      await new Promise(setImmediate);
+      expect(suiteEnded).toBe(expected);
+
+      answer({});
+      await ending;
+      expect(suiteEnded).toBe(true);
+    });
+
+    test('without bootstrapAll the launch is started on the recorder', async () => {
+      const ctx = await registerAndStart(config, { fireBefore: false });
+      const { workers } = ctx.codeceptjs.event;
+      const tasks = [];
+      ctx.codeceptjs.recorder.add = (fn) => tasks.push(fn);
+
+      await fire(ctx, workers.before);
+      expect(ctx.RPClient).not.toHaveBeenCalled();
+
+      for (const task of tasks) await task();
+      expect(process.env.RP_LAUNCH_ID).toBe('launch-1');
+
+      await fire(ctx, workers.result, { hasFailed: true });
+      expect(clientCalls(ctx)[0].finishLaunch).toHaveBeenCalledTimes(1);
+    });
+
+    test('user-supplied launchId is joined and never finished', async () => {
       const ctx = await registerAndStart(
         { ...config, launchId: 'user-launch' },
         {
           fireBefore: false,
         },
       );
-      await fire(ctx, ctx.codeceptjs.event.workers.before);
+      await startWorkers(ctx);
       await fire(ctx, ctx.codeceptjs.event.workers.result, { hasFailed: false });
 
-      expect(ctx.startLaunchSync).not.toHaveBeenCalled();
       const [client] = clientCalls(ctx);
       expect(client.startLaunch.mock.calls[0][0].id).toBe('user-launch');
       expect(client.finishLaunch).not.toHaveBeenCalled();
     });
 
     test('mainWorkersMode gates re-emitted worker events on main', async () => {
-      // CodeceptJS 4 re-emits worker suite/test/step events on the main's dispatcher. The guard
-      // flag must keep the main plugin from creating a duplicate item tree.
       const ctx = await registerAndStart(config, { fireBefore: false });
-      await fire(ctx, ctx.codeceptjs.event.workers.before);
+      await startWorkers(ctx);
       const [client] = clientCalls(ctx);
       const startsAfterWorkersBegin = client.startTestItem.mock.calls.length;
 
@@ -693,7 +768,6 @@ describe('config resolution', () => {
       expect(client.startTestItem.mock.calls.length).toBe(startsAfterWorkersBegin);
       expect(client.finishTestItem).not.toHaveBeenCalled();
 
-      // After workers.result the flag clears — normal non-workers runs are unaffected.
       await fire(ctx, ctx.codeceptjs.event.workers.result, { hasFailed: false });
       expect(client.finishLaunch).toHaveBeenCalledTimes(1);
     });
@@ -713,6 +787,9 @@ describe('config resolution', () => {
 
       on(event.suite.before, suite);
       on(event.suite.after, suite);
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
       await on(event.all.result);
 
       const suiteFinishes = client.finishTestItem.mock.calls.filter(([id]) => id === suite.tempId);

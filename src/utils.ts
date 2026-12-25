@@ -34,6 +34,14 @@ export function getSystemAttribute(): Attribute {
   };
 }
 
+// Internal CodeceptJS 4 messages
+const RECORDER_LOG =
+  /^\[\d+\] .*(recording promises|Retrying\.\.\.|Error \||Error \(Non-Terminated\) \|)/;
+
+export function isRecorderLog(message: unknown): boolean {
+  return typeof message === 'string' && RECORDER_LOG.test(message);
+}
+
 function codeceptDir(): string | undefined {
   const value = (global as { codecept_dir?: unknown }).codecept_dir;
   return typeof value === 'string' && value ? value : undefined;
@@ -85,8 +93,7 @@ export function errorMessage(err: CodeceptError): string {
   return err.stack ?? err.cliMessage?.() ?? String(err);
 }
 
-// test.passed / test.failed carry the first attempt; ctx.test is the running retry clone.
-// ctx is shared by the suite: on hook failures it is another test.
+// Retry events carry the first attempt
 export function runningAttempt(test: RpTest): RpTest {
   const running = test.ctx?.test;
   if (

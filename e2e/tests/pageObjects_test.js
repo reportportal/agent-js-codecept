@@ -1,4 +1,4 @@
-const { section, endSection } = require('codeceptjs/steps');
+const { Section, EndSection } = require('codeceptjs/steps');
 
 // Taken from inject(), not from the scenario arguments: CodeceptJS 3.7 passes the raw
 // object (without meta-steps) to every scenario after the first one that uses it.
@@ -17,10 +17,10 @@ Scenario('nested pages', () => {
 
 // A section is a meta-step above the page object one: two meta-step levels.
 Scenario('section', ({ I }) => {
-  section('Checks');
+  Section('Checks');
   filesPage.checkConfig();
   I.seeFile('jest.config.js');
-  endSection();
+  EndSection();
 });
 
 Scenario('repeated', () => {

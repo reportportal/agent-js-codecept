@@ -7,7 +7,7 @@
    no-restricted-syntax
 */
 
-// codeceptjs 4 is ESM: Jest can't load it.
+// Jest can't load CodeceptJS 4
 jest.mock('codeceptjs', () => ({ codecept: { version: () => '4.2.6' } }));
 
 const codeceptjs = require('codeceptjs');
@@ -26,6 +26,7 @@ const {
   skipReason,
   getAgentInfo,
   getSystemAttribute,
+  isRecorderLog,
 } = require('../src/utils');
 
 describe('runningAttempt', () => {
@@ -105,9 +106,7 @@ describe('errorMessage', () => {
   });
 
   test('falls back to cliMessage() for CodeceptJS assertion errors', () => {
-    // CodeceptJS' AssertionFailedError has no `stack` and exposes `cliMessage()`. v4 is ESM,
-    // so requiring 'codeceptjs/lib/assert/error' from a CJS Jest file fails to parse; replicate
-    // the shape locally.
+    // Assertion errors may have no stack
     const err = Object.assign(new Error(), {
       stack: undefined,
       cliMessage: () => 'expected web page to include missing',
@@ -181,8 +180,7 @@ describe('iterateMetaSteps', () => {
 
     const visited = [];
     iterateMetaSteps(step, (s) => visited.push(s.name));
-    // Deepest meta-step first, then the step itself (preserves the
-    // ordering the plugin relies on when diffing against its open meta-steps).
+    // Meta-steps first, then the step
     expect(visited).toEqual(['inner', 'outer', 'step']);
   });
 });
@@ -210,7 +208,7 @@ describe('metaStepsToArray', () => {
 
     const result = metaStepsToArray(step);
     expect(result.map((s) => s.name)).toEqual(['inner', 'outer', 'step']);
-    // Preserves object identity — the plugin compares open meta-steps by reference.
+    // The same object is kept
     expect(result[0]).toBe(inner);
     expect(result[1]).toBe(outer);
     expect(result[2]).toBe(step);
@@ -331,5 +329,30 @@ describe('getSystemAttribute', () => {
       value: `${pjson.name}|${pjson.version}`,
       system: true,
     });
+  });
+});
+
+describe('isRecorderLog', () => {
+  test.each([
+    '[1]  Starting recording promises',
+    '[1] <teardown>  Stopping recording promises',
+    '[3] <session:admin>  Starting recording promises',
+    '[1] Retrying... Attempt #2',
+    '[1] Error | AssertionError: File x not found undefined...',
+    '[2]  Terminal Error | Error: boom | undefined...',
+    '[2]  Error (Non-Terminated) | Error: boom | step...',
+  ])('matches the CodeceptJS recorder message %s', (message) => {
+    expect(isRecorderLog(message)).toBe(true);
+  });
+
+  test.each([
+    'user message',
+    '[1] my own bracketed message',
+    'Error | not from the recorder',
+    '[Dir] /tmp/project',
+    undefined,
+    { message: '[1]  Starting recording promises' },
+  ])('leaves %p to the report', (message) => {
+    expect(isRecorderLog(message)).toBe(false);
   });
 });
