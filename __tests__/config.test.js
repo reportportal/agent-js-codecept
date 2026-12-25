@@ -287,10 +287,9 @@ describe('config resolution', () => {
   });
 
   describe('restClientConfig passthrough', () => {
-    test('is forwarded to RPClient as the same object (proxy/timeout/retry)', async () => {
+    test('is forwarded to RPClient as the same object (proxy/retry)', async () => {
       const restClientConfig = {
         proxy: 'http://corp-proxy:8080',
-        timeout: 5000,
         retry: { retries: 3, retryDelay: 200 },
         noProxy: 'localhost',
       };
@@ -304,7 +303,6 @@ describe('config resolution', () => {
       expect(args.restClientConfig).toBe(restClientConfig);
       expect(args.restClientConfig).toEqual({
         proxy: 'http://corp-proxy:8080',
-        timeout: 5000,
         retry: { retries: 3, retryDelay: 200 },
         noProxy: 'localhost',
       });
@@ -328,7 +326,7 @@ describe('config resolution', () => {
         project: 'proj',
         launch: 'my-launch',
         debug: true,
-        restClientConfig: { timeout: 1000 },
+        restClientConfig: { retry: 3 },
       });
       const args = RPClient.mock.calls[0][0];
       expect(args.apiKey).toBe('k');
@@ -336,7 +334,7 @@ describe('config resolution', () => {
       expect(args.project).toBe('proj');
       expect(args.launch).toBe('my-launch');
       expect(args.debug).toBe(true);
-      expect(args.restClientConfig).toEqual({ timeout: 1000 });
+      expect(args.restClientConfig).toEqual({ retry: 3 });
     });
 
     test('debug defaults to false when not provided', async () => {

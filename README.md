@@ -1,300 +1,278 @@
-# ReportPortal Agent for CodeceptJS
+# @reportportal/agent-js-codecept
 
-Beautiful enterprise-grade test reports integrated with [CodeceptJS](https://codecept.io) testing framework.
-This helpes you integrate the test results of CodeceptJS with ReportPortal
+Agent to integrate CodeceptJS with ReportPortal.
 
-> Based on [CodeceptJS RPHelper by PeterNgTr](https://github.com/PeterNgTr/codeceptjs-rphelper).
+- More about [CodeceptJS](https://codecept.io/)
+- More about [ReportPortal](https://reportportal.io/)
 
-![ReportPortal Test](https://i.ibb.co/Qm52G0n/Screenshot-2019-04-11-at-15-57-40.png)
+## Example
 
-`@reportportal/agent-js-codecept` is a [CodeceptJS](https://codecept.io/) plugin which can publish tests results on [ReportPortal](https://reportportal.io/) after execution.
+Look through `example-codeceptjs` in the [examples-js](https://github.com/reportportal/examples-js) to check out the integration in action.
 
-When enabled this plugin sends information on test runs to ReportPortal server:
+## Supported versions
 
-- status for failed and passed tests
-- step by step log
-- screenshots on failure are attached
+| CodeceptJS | Node.js   | `@reportportal/client-javascript` |
+| ---------- | --------- | --------------------------------- |
+| 4.x        | `>=22.12` | 5.6.x                             |
+| `>=3.7.5`  | `>=16`    | 5.6.x                             |
 
 ## Installation
 
-```sh
-npm i @reportportal/agent-js-codecept --save
+Install the agent in your project:
+
+```cmd
+npm install --save-dev @reportportal/agent-js-codecept
 ```
-
-**Requires Node.js `>=16` and CodeceptJS `>=3.7.5 <5`.**
-
-CodeceptJS 4 users must run on Node.js `>=22.12` (v4 is ESM-only; `require()` of ESM
-needs Node 22.12 or later). On v4 the plugin works both with and without
-`noGlobals: true`. For helpers or hooks that load **before** CodeceptJS boots, prefer
-the `./reportingApi` subpath entry (see [Importing from a helper file](#workers)).
 
 ## Configuration
 
-> **Renamed options (1.0.0).** The options were renamed to match the rest of the
-> ReportPortal JavaScript agents (e.g. `agent-js-playwright`). The old names are
-> no longer supported, so update your `codecept.conf.js` when upgrading from 0.x.
->
-> | Removed             | Use instead   |
-> | ------------------- | ------------- |
-> | `token`             | `apiKey`      |
-> | `projectName`       | `project`     |
-> | `launchName`        | `launch`      |
-> | `launchDescription` | `description` |
-> | `launchAttributes`  | `attributes`  |
+**1.** Add the plugin to `codecept.conf.js`:
 
-This plugin should be added in `codecept.conf.js`
+```javascript
+const rpConfig = {
+  enabled: true,
+  require: '@reportportal/agent-js-codecept',
+  apiKey: '<API_KEY>',
+  endpoint: 'https://your.reportportal.server/api/v1',
+  project: 'Your reportportal project name',
+  launch: 'Your launch name',
+  attributes: [
+    {
+      key: 'key',
+      value: 'value',
+    },
+    {
+      value: 'value',
+    },
+  ],
+  description: 'Your launch description',
+};
 
-Example:
+exports.config = {
+  tests: './tests/*_test.js',
+  plugins: {
+    reportportal: rpConfig,
+  },
+};
+```
 
-```js
+The full list of available options presented below.
+
+| Option                | Necessity | Default            | Description                                                                                                                  |
+| --------------------- | --------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| apiKey                | Required  |                    | User's ReportPortal API key. It can be found on the profile page of this user.                                               |
+| endpoint              | Required  |                    | URL of your server. For example 'https://server:8080/api/v1'.                                                                |
+| project               | Required  |                    | The name of the project in which the launches will be created.                                                               |
+| launch                | Optional  | 'codeceptjs tests' | Name of launch at creation.                                                                                                  |
+| attributes            | Optional  | []                 | Launch attributes.                                                                                                           |
+| description           | Optional  | ''                 | Launch description.                                                                                                          |
+| rerun                 | Optional  | false              | Enable [rerun](https://reportportal.io/docs/dev-guides/RerunDevelopersGuide).                                                |
+| rerunOf               | Optional  | Not set            | UUID of launch you want to rerun. If not specified, ReportPortal will update the latest launch with the same name.           |
+| mode                  | Optional  | 'DEFAULT'          | _'DEFAULT'_ - results will be submitted to Launches page. <br/> _'DEBUG'_ - results will be submitted to Debug page.         |
+| skippedIsNotIssue     | Optional  | false              | _true_ - skipped tests will not be marked as 'To Investigate'.                                                               |
+| debug                 | Optional  | false              | This flag allows seeing the logs of the client-javascript. Useful for debugging.                                             |
+| launchId              | Optional  | Not set            | The _ID_ of an already existing launch. It must be in progress and will not be finished by the agent.                        |
+| restClientConfig      | Optional  | Not set            | HTTP client [config](https://github.com/reportportal/client-javascript#http-client-options), e.g. `proxy`, `agent`, `retry`. |
+| headers               | Optional  | {}                 | The object with custom headers for internal http client.                                                                     |
+| launchUuidPrint       | Optional  | false              | Whether to print the current launch UUID.                                                                                    |
+| launchUuidPrintOutput | Optional  | 'STDOUT'           | Launch UUID printing output. Possible values: 'STDOUT', 'STDERR', 'FILE', 'ENVIRONMENT'.                                     |
+| isLaunchMergeRequired | Optional  | false              | Saves the launch UUID to a file to merge the launches later with the client.                                                 |
+
+The following options can be set using ENVIRONMENT variables. The value from the config takes precedence:
+
+| Option   | ENV variable |
+| -------- | ------------ |
+| apiKey   | RP_API_KEY   |
+| endpoint | RP_ENDPOINT  |
+| project  | RP_PROJECT   |
+| launch   | RP_LAUNCH    |
+| launchId | RP_LAUNCH_ID |
+
+**2.** Add script to `package.json` file:
+
+```json
 {
-  //...
-   plugins: {
-    reportportal: {
-      enabled: true,
-      require: '@reportportal/agent-js-codecept',
-      apiKey: 'YOUR_API_KEY',
-      endpoint: 'http://localhost:8080/api/v1',
-      launch: 'local launch',
-      project: 'Awesome_project'
-    }
-  //...
+  "scripts": {
+    "test": "codeceptjs run"
+  }
 }
 ```
 
-To use this plugin you need to provide the following info:
+### Migration from 0.x
 
-- `apiKey` - required: user's token for ReportPortal. The API key can be found on the user profile page in the ReportPortal UI. It is used for authentication instead of a password so that data can be posted without a UI login.
-- `endpoint` - required: your reportportal host + `api/v1` for instance: `http://localhost:8080/api/v1`
-- `project` - required: the project that you created in the reportportal UI
-- `launch`: (optional) the launch name you want. Defaults to `codeceptjs tests`. If not provided and the suite title is available, the suite title is used.
-- `description`: (optional) the description of your launch, if not provided, the description will be empty
-- `attributes`: (optional) the attributes of your launch, if not provided, the attributes will be empty (`[]`)
-- `mode`: (optional) to specify visibility of launch, if set to `'DEBUG'`, then launch results will be only visible in the 'Debug' section of a project. Defaults to `'DEFAULT'`.
-- `debug`: (optional) to turn on the debug for reportportal
-- `rerun`: (optional) to enable [rerun](https://github.com/reportportal/documentation/blob/master/src/md/src/DevGuides/rerun.md)
-- `rerunOf`: (optional) UUID of launch you want to rerun. If not specified, report portal will update the latest launch with the same name
-- `launchId`: (optional) ID of an already existing launch to report into. It must be in `IN_PROGRESS` status, and the agent does not finish it. With `run-workers`, the agent starts one launch and shares it across workers by itself.
-- `skippedIsNotIssue`: (optional) if `true`, skipped tests are not marked as _To Investigate_ and do not count as defects. Defaults to `false`. When enabled, the launch gets the `skippedIssue: false` system attribute.
-- `restClientConfig`: (optional) opaque object forwarded verbatim to the ReportPortal HTTP client. Use it to configure HTTP transport such as proxy, timeout, retry, and custom headers. See [`@reportportal/client-javascript` README](https://github.com/reportportal/client-javascript#http-client-options) for the accepted shape.
-- `headers`: (optional) custom headers for the ReportPortal HTTP client
-- `launchUuidPrint`: (optional) if `true`, prints the UUID of the started launch. Defaults to `false`.
-- `launchUuidPrintOutput`: (optional) where to print it: `'STDOUT'` (default), `'STDERR'`, `'FILE'` or `'ENVIRONMENT'`
-- `isLaunchMergeRequired`: (optional) if `true`, saves the launch UUID to a file, so that the launches can be merged later with the client's `mergeLaunches` method. Defaults to `false`.
+| Removed option    | Use instead |
+| ----------------- | ----------- |
+| token             | apiKey      |
+| projectName       | project     |
+| launchName        | launch      |
+| launchDescription | description |
+| launchAttributes  | attributes  |
 
-### Environment variables
+## Asynchronous API
 
-Five options accept an environment-variable fallback. The following environment
-variables are recognised:
+The client supports an asynchronous reporting (via the ReportPortal asynchronous API).
+If you want the client to report through the asynchronous API, change `v1` to `v2` in the `endpoint` address.
 
-| Env var        | Option     |
-| -------------- | ---------- |
-| `RP_API_KEY`   | `apiKey`   |
-| `RP_ENDPOINT`  | `endpoint` |
-| `RP_PROJECT`   | `project`  |
-| `RP_LAUNCH`    | `launch`   |
-| `RP_LAUNCH_ID` | `launchId` |
+## Reporting
 
-**Precedence (highest to lowest):**
+| CodeceptJS                                                      | ReportPortal                                         |
+| --------------------------------------------------------------- | ---------------------------------------------------- |
+| `Scenario(...).retry(n)`                                        | One test with the retry history                      |
+| `Scenario.skip`, `Scenario.todo`, `Feature.skip`, `this.skip()` | Skipped test                                         |
+| Failed `BeforeSuite` or `Before`                                | Failed test, the next tests of the suite are skipped |
+| Failed `After` or `AfterSuite`                                  | Failed suite with the error log                      |
+| Page objects, custom steps, `Section`                           | Nested steps                                         |
 
-1. Explicit value from `codecept.conf.js`
-2. Environment variable (where applicable)
-3. Default (if any)
+Use one `Feature` per file, as CodeceptJS requires.
 
-A value is considered "set" only when it is defined **and** non-empty, so a
-blank shell variable (`RP_LAUNCH=""`) or an empty option falls through to the
-next level.
+### Attachments
 
-This lets CI/CD supply values the committed `codecept.conf.js` leaves out (for
-example a per-pipeline API key) without editing the file.
+A screenshot is attached to the failed step automatically for the `Playwright`, `Puppeteer`, `WebDriver` and `Appium` helpers.
 
-### Parallel runs
+To attach other files, use the [`ReportingApi`](#log) methods.
 
-With `run-workers`, the agent starts one launch in the main process, reports all
-workers into it and finishes it once every worker is done.
+### Secrets
 
-Split the tests by suite, so that each `Feature` runs in a single worker and is
-reported as a single suite:
+Values wrapped in `secret()` are reported as `*****`:
 
-```sh
+```javascript
+I.fillField('password', secret('123456'));
+```
+
+**Note:** the `maskSensitiveData` option of CodeceptJS is not applied to the logs sent to ReportPortal.
+
+### Reporting API
+
+This agent provides Reporting API to use it directly in tests to send some additional data to the report.
+
+To start using the `ReportingApi` in tests, just import it from `'@reportportal/agent-js-codecept'`:
+
+```javascript
+const { ReportingApi } = require('@reportportal/agent-js-codecept');
+```
+
+**Note:** in the files loaded before CodeceptJS, import it from `'@reportportal/agent-js-codecept/reportingApi'`.
+
+#### Reporting API methods
+
+Test methods should be called inside of a `Scenario` or `Before`, suite methods - inside of any test or hook of the suite.
+
+##### addAttributes, addSuiteAttributes
+
+Add attributes to the current test or suite.<br/>
+`ReportingApi.addAttributes(attributes: Array<Attribute>);`<br/>
+`ReportingApi.addSuiteAttributes(attributes: Array<Attribute>);`<br/>
+Example:
+
+```javascript
+Scenario('should have the correct attributes', () => {
+  ReportingApi.addAttributes([{ key: 'testKey', value: 'testValue' }, { value: 'testValueTwo' }]);
+});
+```
+
+##### setDescription, setSuiteDescription
+
+Set description to the current test or suite. Markdown is supported, e.g. to link an issue.<br/>
+`ReportingApi.setDescription(text: string);`<br/>
+`ReportingApi.setSuiteDescription(text: string);`<br/>
+Example:
+
+```javascript
+Scenario('should have the link to the issue', () => {
+  ReportingApi.setDescription('Covers [PROJ-123](https://jira.example.com/browse/PROJ-123)');
+});
+```
+
+##### setTestCaseId, setSuiteTestCaseId
+
+Set test case id to the current test or suite.<br/>
+`ReportingApi.setTestCaseId(id: string);`<br/>
+`ReportingApi.setSuiteTestCaseId(id: string);`<br/>
+Example:
+
+```javascript
+Scenario('should have the correct testCaseId', () => {
+  ReportingApi.setTestCaseId('itemTestCaseId');
+});
+```
+
+##### setStatus, setSuiteStatus, setLaunchStatus
+
+Assign corresponding status to the current test, suite or launch.<br/>
+`ReportingApi.setStatus(status: string);`<br/>
+`ReportingApi.setSuiteStatus(status: string);`<br/>
+`ReportingApi.setLaunchStatus(status: string);`<br/>
+where `status` must be one of the following: _passed_, _failed_, _stopped_, _skipped_, _interrupted_, _cancelled_<br/>
+Example:
+
+```javascript
+Scenario('should have status SKIPPED', () => {
+  ReportingApi.setStatus('skipped');
+});
+```
+
+##### log
+
+Send logs to the current test (`log`), suite (`suiteLog`) or launch (`launchLog`).<br/>
+`ReportingApi.log(message: string, level?: LOG_LEVELS, file?: Attachment);`<br/>
+`ReportingApi.suiteLog(message: string, level?: LOG_LEVELS, file?: Attachment);`<br/>
+`ReportingApi.launchLog(message: string, level?: LOG_LEVELS, file?: Attachment);`<br/>
+where `level` can be one of the following: _TRACE_, _DEBUG_, _WARN_, _INFO_ (default), _ERROR_, _FATAL_, or a custom log level string<br/>
+Example:
+
+```javascript
+Scenario('should contain logs with attachments', () => {
+  ReportingApi.log('info log');
+  ReportingApi.log('debug log with attachment', 'DEBUG', {
+    name: 'data.json',
+    type: 'application/json',
+    content: JSON.stringify({ hello: 'world' }),
+  });
+});
+```
+
+### Plugin API
+
+`addLog` of the plugin instance sends a log to the current test. Prefer `ReportingApi.log` in new code:
+
+```javascript
+const reportPortal = codeceptjs.container.plugins('reportportal');
+reportPortal.addLog({ level: 'info', message: 'your message' });
+```
+
+The `reportportal.result` event contains the link to the launch:
+
+```javascript
+event.dispatcher.on('reportportal.result', (result) => {
+  console.log(result.link);
+});
+```
+
+## Usage with workers
+
+All workers report into one launch. Use `--suites` to keep each suite in one worker:
+
+```cmd
 npx codeceptjs run-workers 2 --suites
 ```
 
-`--suites` (or the equivalent `--by suite`) keeps each `Feature` in a single worker.
-With the default split by test (and with `--by pool`), the tests of one `Feature` can
-run in different workers, and each worker reports its own copy of that suite.
+If you start workers from your own script, call `bootstrapAll()` before `run()`:
 
-If you start workers from your own script, call `bootstrapAll()` before `run()`. The agent starts the
-shared launch there; without it, on CodeceptJS 4 each worker reports its own launch.
-
-```js
+```javascript
 await workers.bootstrapAll();
 await workers.run();
 ```
 
-## Retries, skipped tests and hook failures
+## Issues troubleshooting
 
-**Retries.** The attempts of a retried test (`Scenario(...).retry(n)`) are reported as ReportPortal retries of one test: each attempt keeps the test name, and the earlier attempts are shown in the retry history of the last one, with their steps and logs. Only the last attempt counts in the launch statistics and decides the launch status: a test that passes on a retry does not fail the launch.
+Run the tests with the logs of the agent:
 
-**Skipped tests** are reported with the `SKIPPED` status:
-
-- `Scenario.skip`, `xScenario` and `Scenario.todo`. The skip message, if any, becomes the test description.
-- `this.skip()` called inside a test. No error is logged and the launch is not failed.
-- `Feature.skip`. The suite and all its tests are reported as skipped. CodeceptJS emits no events for it with reporters other than the default CLI one, so it is not reported there.
-
-**Hook failures** fail the launch:
-
-- `BeforeSuite`: the first test is `FAILED` with the hook error; the other tests of the suite are `SKIPPED` ("Skipped due to failure in hook").
-- `Before`: the test it ran for is `FAILED` with the hook error; the remaining tests of the suite are `SKIPPED`.
-- `After`: the error is logged on the suite, which is finished as `FAILED`; the remaining tests of the suite are `SKIPPED`.
-- `AfterSuite`: the error is logged on the suite, which is finished as `FAILED`.
-
-## Public API
-
-### `addLog`
-
-`addLog` sends a log (and optional attachment) to the current step or test. Prefer `ReportingApi.log`, `ReportingApi.suiteLog`, and `ReportingApi.launchLog` in new code.
-
-You can send logs to ReportPortal to current step / test by accessing this plugin from your code:
-
-```js
-const reportPortal = codeceptjs.container.plugins('reportportal');
-reportPortal.addLog({
-  level: 'debug',
-  message: 'your message',
-});
+```cmd
+DEBUG=codeceptjs:reportportal npx codeceptjs run
 ```
 
-To send attachment, use second parameter:
+## Copyright Notice
 
-```js
-const reportPortal = codeceptjs.container.plugins('reportportal');
-reportPortal.addLog(
-  {
-    level: 'debug',
-    message: 'your message',
-  },
-  {
-    name: 'screenshot.png',
-    type: 'image/png',
-    content: fs.readFileSync('output/screenshot.png'),
-  },
-);
-```
+Based on [CodeceptJS RPHelper by PeterNgTr](https://github.com/PeterNgTr/codeceptjs-rphelper).
 
-See [`sendLog` method of ReportPortal JavaScript Client](https://github.com/reportportal/client-javascript#sendlog) for more oprtions.
-
-### ReportingApi
-
-```js
-const { ReportingApi } = require('@reportportal/agent-js-codecept');
-```
-
-TypeScript users get types from the same import.
-
-#### Attributes and description
-
-`addAttributes` and `setDescription` apply to the running test. Call them in the `Scenario` body or a `Before` hook. The plugin ignores calls in `After` hooks because it has already reported the test as finished.
-
-```js
-Scenario('user logs in', async ({ I }) => {
-  ReportingApi.addAttributes([{ key: 'smoke', value: 'true' }]);
-  ReportingApi.setDescription('Covers the happy-path login flow.');
-  // ... test steps
-});
-```
-
-`addSuiteAttributes` and `setSuiteDescription` apply to the running suite. Call them from any test or hook in that suite, including `BeforeSuite` and `AfterSuite`.
-
-```js
-BeforeSuite(() => {
-  ReportingApi.addSuiteAttributes([{ key: 'team', value: 'checkout' }]);
-  ReportingApi.setSuiteDescription('All checkout flows.');
-});
-```
-
-For both tests and suites, repeated calls append attributes. The last description wins.
-
-#### `testCaseId`
-
-`setTestCaseId(testCaseId)` tags the running test; `setSuiteTestCaseId(testCaseId)` tags the running suite. ReportPortal uses the id to join the item's runs across launches into one history.
-
-```js
-Scenario('user logs in', async ({ I }) => {
-  ReportingApi.setTestCaseId('CHECKOUT-001');
-});
-```
-
-#### Status override
-
-`setStatus(status)` / `setSuiteStatus(status)` override the finish status of the current test or suite. `setLaunchStatus(status)` overrides the launch status. The override wins over the status the framework would send.
-
-```js
-const { STATUSES } = require('@reportportal/client-javascript/constants');
-
-Scenario('known broken', async ({ I }) => {
-  ReportingApi.setStatus(STATUSES.SKIPPED);
-});
-```
-
-**Override on a failing test.** If a test sets `PASSED` and then throws, the agent still attaches the failure log and the screenshot to the test, but finishes the test with `PASSED` (the user override wins on the item). The launch status is derived from the framework result, so it still becomes `FAILED` on the last attempt — call `setLaunchStatus(STATUSES.PASSED)` as well to override that too.
-
-#### Leveled logs with attachments
-
-`log(message, level?, file?)`, `suiteLog(message, level?, file?)` and `launchLog(message, level?, file?)` send a log to the current step / test, the current suite, or the launch. `level` defaults to `INFO` and accepts a `PREDEFINED_LOG_LEVELS` value or any custom string. `file` is a `{ name, type, content }` attachment sent as a multipart file, visible in the ReportPortal log view.
-
-```js
-const fs = require('fs');
-const { PREDEFINED_LOG_LEVELS } = require('@reportportal/client-javascript/constants');
-
-Scenario('checkout', async ({ I }) => {
-  ReportingApi.log('starting checkout');
-  ReportingApi.log('cart snapshot', PREDEFINED_LOG_LEVELS.DEBUG, {
-    name: 'cart.json',
-    type: 'application/json',
-    content: fs.readFileSync('output/cart.json'),
-  });
-});
-
-AfterSuite(() => {
-  ReportingApi.suiteLog('suite summary', PREDEFINED_LOG_LEVELS.INFO);
-});
-```
-
-`log` routes to the current open step if there is one, else to the current test. A `log` call that arrives between the last step and the test's finish is dropped — use `suiteLog` / `launchLog` to target the suite or launch instead.
-
-#### Workers
-
-`run-workers` splits work by test by default. Each worker reports its own copy of a suite, so suite metadata applies only to the copy in the worker that made the call. Use `--suites` to keep each suite in one worker. A `setLaunchStatus` call in any worker applies to the shared launch finished by the main process.
-
-> **Importing from a helper file.** Requiring `@reportportal/agent-js-codecept` from the package root loads the CodeceptJS plugin module, which pulls in `codeceptjs` via `require('codeceptjs')` at load time. If you need `ReportingApi` from a file that runs **before** `codeceptjs` can be resolved, use the subpath entry that does not pull in the plugin:
->
-> ```js
-> const { ReportingApi } = require('@reportportal/agent-js-codecept/reportingApi');
-> ```
->
-> Inside a test body (where `codeceptjs` is already installed and resolvable) either import works.
-
-Supported methods in this release: `addAttributes`, `setDescription`, `addSuiteAttributes`, `setSuiteDescription`, `setTestCaseId`, `setSuiteTestCaseId`, `setStatus`, `setSuiteStatus`, `setLaunchStatus`, `log`, `suiteLog`, `launchLog`.
-
-### Get Report URL
-
-Once report is posted a special `reportportal.result` event is created.
-
-You can use it to pass URL of a report into other plugins. For instance, you can use it to send Slack or Email notifications including a link to a report.
-
-```js
-// inside your custom plugin:
-event.dispatcher.on('reportportal.result', (result) => {
-  // use result.link as URL to report
-  console.log('Report was published at', result.link);
-});
-```
-
-## Debugging Plugin
-
-To debug this plugin run script enabing DEBUG env variable:
-
-```
-DEBUG="codeceptjs:reportportal"  npx codeceptjs run
-```
+Licensed under the [Apache License v2.0](LICENSE)
