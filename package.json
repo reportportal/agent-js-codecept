@@ -4,7 +4,7 @@
   "description": "Agent for integration CodeceptJS with ReportPortal.",
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/reportportal/agent-js-codecept.git"
+    "url": "git+https://github.com/reportportal/agent-js-codecept.git"
   },
   "keywords": [
     "codeceptJS",
