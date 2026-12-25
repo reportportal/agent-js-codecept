@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`@reportportal/agent-js-codecept`: a **CodeceptJS plugin** (not a reporter) that reports runs to ReportPortal via `@reportportal/client-javascript`. TypeScript → CommonJS; Node >= 16; CodeceptJS >= 3.7.4 < 4; Jest.
+`@reportportal/agent-js-codecept`: a **CodeceptJS plugin** (not a reporter) that reports runs to ReportPortal via `@reportportal/client-javascript`. TypeScript → CommonJS; Node >= 16 (v4 users need Node >= 22.12 for `require()` of ESM); CodeceptJS >= 3.7.5 < 5; Jest.
 
 See `DEV_GUIDE.md` for event flow, item tree, `run-workers` lifecycle, and code patterns.
 
@@ -29,7 +29,7 @@ CI (`.github/workflows/CI-pipeline.yml`, Node 24): `npm install` → `npm audit 
 
 **State & lifecycle**
 
-- `codeceptjs` is a global read at import time; don't add code that runs before it exists.
+- `codeceptjs` is imported via `require('codeceptjs')` at module top (works on v3 and v4). Don't add code that runs before that module is resolvable.
 - Keep runtime state in instance fields; no new module-level state (the screenshot `helper` picked at import is the one exception).
 - RP `tempId`s are stamped onto CodeceptJS objects (`suite.tempId`, `test.tempId`, `step.tempId`). Client calls return `{ tempId, promise }`; await `.promise` only where the result matters (`connect`, failure logs, `finishLaunch`).
 - Validate required config (`apiKey`, `endpoint`, `project`) in the constructor before `super()`.
@@ -47,7 +47,7 @@ CI (`.github/workflows/CI-pipeline.yml`, Node 24): `npm install` → `npm audit 
 - Runtime `this.skip()` is finished in `test.failed` (`test.pending`), not `test.skipped`.
 - `recorder.add` is a no-op when the recorder isn't running (`Feature.skip`): do that work synchronously.
 - Use `errorMessage(err)` for error text: CodeceptJS assertion errors may lack `stack`.
-- `attachScreenshot` reads `global.output_dir`.
+- `attachScreenshot` reads `store.outputDir` (CodeceptJS 4) with `global.output_dir` as a fallback.
 - Import the client via subpaths (`@reportportal/client-javascript/constants`, `/models`).
 
 ## Public contract
@@ -57,12 +57,12 @@ Users depend on these. Ask before changing any, and update `README.md` in the sa
 - `src/index.ts` uses `export = plugin` so `require()` returns the factory (`export default` breaks loading; guarded by `__tests__/exports.test.js`).
 - Config resolves explicit value → `RP_*` env var → default; empty string = unset. Options (including `skippedIsNotIssue`, no env var, default `false`) are part of the contract. Removed `token` / `projectName` / `launchName` aliases stay removed.
 - Public API (`README.md` → Public API): `addLog` arrow property on the plugin instance (`codeceptjs.container.plugins('reportportal')`) and the `reportportal.result` event.
-- `package.json`: `main: build/index.js`, `engines.node >=16`, `peerDependencies.codeceptjs >=3.7.4 <4`, scripts.
+- `package.json`: `main: build/index.js`, `engines.node >=16`, `peerDependencies.codeceptjs >=3.7.5 <5`, scripts.
 
 ## Tests
 
 - `ts-jest` preset; files match `__tests__/**/*.test.{ts,js}`. Every `src/` change comes with a test.
-- Plugin tests: `jest.resetModules()`, set `global.codeceptjs`, mock `@reportportal/client-javascript`, `require('../src')`, then `delete global.codeceptjs`. Reuse `makeCodeceptStub` / `makeRpClientImpl` from `__tests__/exports.test.js`.
+- Plugin tests: `jest.resetModules()`, `jest.doMock('codeceptjs', () => stub)`, mock `@reportportal/client-javascript`, `require('../src')`. Reuse `makeCodeceptStub` / `makeRpClientImpl` from `__tests__/exports.test.js`.
 - The stub's `recorder.add` runs synchronously; fire events through the stub's `handlers` map.
 - Test `src/utils.ts` and `src/config.ts` directly, without the stub. Never hit a real ReportPortal from the unit tests in `__tests__/`; `e2e/` intentionally does and is not part of `npm test`.
 

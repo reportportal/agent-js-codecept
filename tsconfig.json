@@ -6,10 +6,10 @@
     "moduleResolution": "node",
     "downlevelIteration": true,
     "declaration": true,
-    "lib": ["es2016"],
+    "lib": ["es2017"],
     "module": "commonjs",
     "skipLibCheck": true,
-    "target": "es6",
+    "target": "es2017",
     "baseUrl": ".",
     "paths": {
       "*": ["node_modules/*", "src/types/*"]

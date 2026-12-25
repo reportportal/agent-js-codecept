@@ -9,7 +9,7 @@ README.md, which is published to package registries.
 
 | CodeceptJS event     | Handler                         | Queued (`recorder`) | ReportPortal effect                                                                                                                                                                                                              |
 | -------------------- | ------------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `workers.before`     | `onWorkersBegin`                | yes                 | `startLaunch`; `shareLaunchId` → `RP_LAUNCH_ID` (main process only)                                                                                                                                                              |
+| `workers.before`     | `onWorkersBegin`                | fallback only       | Sets `mainWorkersMode` so other handlers no-op on main. The launch was already started and shared in `bootstrapAll`; if a custom script skipped it, a recorder task starts the launch here (in time on v3 only).                 |
 | `all.before`         | `onBegin`                       | no, awaited         | `connect()`: start or join the launch; wrap `output.log/debug/error`                                                                                                                                                             |
 | `suite.before`       | `onSuiteBegin`                  | no, sync            | `startTestItem(TEST)`; `suite.tempId`; new `SuiteState`. Sync so `test.skipped` finds `suite.tempId`                                                                                                                             |
 | `test.before`        | `onTestBegin`                   | yes                 | reset step state; `startTestItem(STEP, hasStats)` named `test.title`; a retry (`_currentRetry > 0`) waits for `failedAttemptFinished`, then starts with `retry: true`; `currentTest`                                             |
@@ -21,6 +21,7 @@ README.md, which is published to package registries.
 | `test.failed`        | `onTestFailed`                  | no, async           | see below                                                                                                                                                                                                                        |
 | `test.after`         | `onTestEnd`                     | yes                 | guard: only for the open test (an After hook failure also sends it for tests that never started); finish `failedStep` and open meta-steps                                                                                        |
 | `suite.after`        | `onSuiteEnd`                    | yes                 | classify tests with no result (`reportUnfinishedTests`), then `finishSuite`: suite error log for unattached hook errors; no status unless one exists (ReportPortal derives it)                                                   |
+| `all.after`          | `onAllAfter`                    | no                  | finishes the ended suites: v4 pool workers emit no `all.result`                                                                                                                                                                  |
 | `all.result`         | `onEnd`                         | no                  | finish `lazySuites` (safety net), then `finishLaunch` unless `launchId` is set                                                                                                                                                   |
 | `workers.result`     | `onWorkersEnd`                  | no                  | `finishLaunch`, status from `result.hasFailed`, unless `launchId`                                                                                                                                                                |
 
@@ -58,12 +59,27 @@ Limitation: custom actor steps (`steps_file.js`) share one MetaStep per method, 
 
 ```text
 main process                                  worker 1..N (env inherited)
-onWorkersBegin → startLaunch                  plugin constructed → config.launchId = RP_LAUNCH_ID
-  shareLaunchId → RP_LAUNCH_ID  ───────────▶  onBegin → connect(): startLaunch({ id }) joins
+bootstrapAll (user's, then ours)
+  connect() starts the launch
+  shareLaunchId → RP_LAUNCH_ID  ───────────▶  plugin constructed → config.launchId = RP_LAUNCH_ID
+onWorkersBegin → mainWorkersMode = true       onBegin → connect(): startLaunch({ id }) joins
                                               suites / tests / steps go into the shared launch
 onWorkersEnd → finishLaunch, status via       onEnd → skipped (launchId is set)
-  result.hasFailed
+  result.hasFailed; mainWorkersMode = false
 ```
+
+**Why `bootstrapAll`.** Workers copy `process.env` when they are created, so `RP_LAUNCH_ID` must be
+set before that. CodeceptJS 4 creates them right after `workers.before`, without waiting for the
+recorder. `bootstrapAll` is the hook CodeceptJS (3 and 4) awaits after loading the tests and before
+creating the workers, so the constructor wraps the config's `bootstrapAll`. Main's own
+`config.launchId` stays unset, so main finishes the launch and workers never do.
+
+**Why `mainWorkersMode`.** CodeceptJS 4 re-emits every worker's `suite.*` / `test.*`
+/ `step.*` event on the main process's `event.dispatcher`. Without a guard the main's
+plugin would start a duplicate item tree for every worker event. The flag gates every
+non-worker handler (`onBegin`, `onSuiteBegin`, `onTestBegin`, `onStepBegin`, …) so
+they early-return on the main under `run-workers`. v3 main never receives those
+events, so the flag is a no-op there.
 
 ### Patterns in the code
 
@@ -75,7 +91,7 @@ onWorkersEnd → finishLaunch, status via       onEnd → skipped (launchId is s
 - **Output wrapping.** `onBegin` replaces `output.log/debug/error` with versions that also call `addLog` (TRACE / DEBUG / ERROR).
 - **`addLog` arrow property.** Stays bound when users take it off `codeceptjs.container.plugins('reportportal')`; logs to the current step, else the test (`stepObj` is cleared on step end).
 - **Screenshot helper at import.** `helper` is picked once at module load: the last loaded helper from `screenshotHelpers`. It is the only module-level state.
-- **State fields.** `rpClient`, `launchObj`, `suiteObj` / `testObj` / `stepObj`, `failedStep`, `launchStatus`, `currentTest` (attempt `testObj` was started for), `failedAttemptFinished` (finish of the last failed attempt; a retry starts after it), `reportedTests` (`WeakSet`; every finish goes through it, so no item is finished twice), `suiteStates` (`WeakMap` of `SuiteState`: hook failures, `anyStarted`, `lazy`, `finished`), `lazySuites` (`Feature.skip` suites not finished yet), `openMetaSteps` (meta-step levels the agent opened, outermost first), `itemMetadata` (pending attributes and description keyed by `tempId`, read in `finishTestItem` calls).
+- **State fields.** `rpClient`, `launchObj`, `suiteObj` / `testObj` / `stepObj`, `failedStep`, `launchStatus`, `currentTest` (attempt `testObj` was started for), `failedAttemptFinished` (finish of the last failed attempt; a retry starts after it), `reportedTests` (`WeakSet`; every finish goes through it, so no item is finished twice), `suiteStates` (`WeakMap` of `SuiteState`: hook failures, `anyStarted`, `lazy`, `finished`), `lazySuites` (`Feature.skip` suites not finished yet), `openMetaSteps` (meta-step levels the agent opened, outermost first), `itemMetadata` (pending attributes and description keyed by `tempId`, read in `finishTestItem` calls), `mainWorkersMode` (set on `workers.before`, cleared on `workers.result`; gates every non-worker handler on main so CodeceptJS 4's re-emitted worker events are ignored).
 
 ### Prior art
 
@@ -105,7 +121,7 @@ onWorkersEnd → finishLaunch, status via       onEnd → skipped (launchId is s
 cp e2e/.env.example e2e/.env             # fill in RP_ENDPOINT, RP_PROJECT, RP_API_KEY
 cd e2e && npm install && npm test
 npx jest specs/single.e2e.test.js        # one spec (after one npm test / node scripts/install-agent.js)
-E2E_CODECEPTJS=3.7.4 npm test            # another CodeceptJS version (3.7.4 is the supported floor)
+E2E_CODECEPTJS=3.7.5 npm test            # another CodeceptJS version (3.7.5 is the supported floor)
 ```
 
 The agent is installed from a tarball, so rerun `node scripts/install-agent.js` after changing `src/`. `E2E_CODECEPTJS` installs `codeceptjs@<value>` in the same install command.
@@ -120,7 +136,7 @@ Documented behavior the agent does not deliver yet is asserted with `it.failing`
 
 ### CI
 
-`.github/workflows/e2e.yml` runs on `workflow_dispatch` and PRs to `develop` / `master`, for CodeceptJS `3.7.4` (the supported floor) and `3.7` (the latest 3.7.x) (`E2E_CODECEPTJS`). It needs the repo secrets `RP_ENDPOINT`, `RP_API_KEY`, `RP_PROJECT`. A `check` job skips the run when `RP_API_KEY` is empty (fork PRs). On failure `e2e/output` is uploaded as an artifact.
+`.github/workflows/e2e.yml` runs on `workflow_dispatch` and PRs to `develop` / `master`, for CodeceptJS `3.7.5` (the supported floor), `3.7` (the latest 3.7.x) and `4.2` (`E2E_CODECEPTJS`). It needs the repo secrets `RP_ENDPOINT`, `RP_API_KEY`, `RP_PROJECT`. A `check` job skips the run when `RP_API_KEY` is empty (fork PRs). On failure `e2e/output` is uploaded as an artifact.
 
 ### Gotchas
 
@@ -130,7 +146,7 @@ Documented behavior the agent does not deliver yet is asserted with `it.failing`
 - `Feature.skip` is reported only with CodeceptJS's CLI reporter; other reporters get no events for it.
 - CodeceptJS `exports` hides `bin/`, so `runCodecept` resolves the CLI by path.
 - CodeceptJS keeps only the outermost page object as a meta-step when one page object calls another.
-- CodeceptJS before 3.7.4 sends no `test.failed` for `After` / `AfterSuite` failures (3.7.0 and 3.7.1 even pass the Suite to `test.after`), so the agent can't report them; 3.7.4 is the floor.
+- CodeceptJS before 3.7.4 sends no `test.failed` for `After` / `AfterSuite` failures (3.7.0 and 3.7.1 even pass the Suite to `test.after`), so the agent can't report them; 3.7.5 is the floor (also the first CodeceptJS release that accepts `--by suite`).
 - The v1 item list holds only the last attempt of a retried test; the earlier attempts are in its `retries` field (no `launchId`), while their children are in the list. `support/tree.js` attaches them as `retries` nodes, and `support/rpApi.js` reads their own logs by item (`filter.eq.item`), since they are not in the launch's log list.
 - Jest gives each spec file its own `process.env`, so `support/env.js` assigns the `e2e/.env` values one by one instead of calling `process.loadEnvFile()`.
 

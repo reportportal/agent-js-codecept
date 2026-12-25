@@ -12,10 +12,12 @@ const { EVENTS } = require('@reportportal/client-javascript/constants');
 jest.mock('@reportportal/client-javascript', () => jest.fn());
 
 function makeCodeceptStub() {
+  const codeceptConfig = {};
   const handlers = new Map();
   return {
     handlers,
     codeceptjs: {
+      config: { get: () => codeceptConfig },
       event: {
         dispatcher: {
           on: (name, listener) => {
@@ -24,7 +26,8 @@ function makeCodeceptStub() {
           },
         },
         emit: () => {},
-        all: { before: 'event.all.before', result: 'event.all.result' },
+        all: { before: 'event.all.before', after: 'event.all.after', result: 'event.all.result' },
+        hook: { failed: 'event.hook.failed' },
         workers: { before: 'event.workers.before', result: 'event.workers.result' },
         suite: { before: 'event.suite.before', after: 'event.suite.after' },
         test: {
@@ -41,7 +44,11 @@ function makeCodeceptStub() {
           passed: 'event.step.passed',
         },
       },
-      recorder: { add: (fn) => (typeof fn === 'function' ? fn() : undefined) },
+      recorder: {
+        add: (fn) => (typeof fn === 'function' ? fn() : undefined),
+        isRunning: () => true,
+        start: () => {},
+      },
       output: {
         log: () => {},
         debug: () => {},
@@ -78,6 +85,8 @@ const validConfig = {
 async function start() {
   jest.resetModules();
   const ctx = makeCodeceptStub();
+  jest.doMock('codeceptjs', () => ctx.codeceptjs);
+  // Some tests change the global stub
   global.codeceptjs = ctx.codeceptjs;
   const impl = makeRpClientImpl();
   require('@reportportal/client-javascript').mockImplementation(impl);
@@ -88,6 +97,28 @@ async function start() {
   await fire('event.all.before');
   return { mod, plugin, rp: impl(), fire };
 }
+
+describe('end of run', () => {
+  // CodeceptJS 4 exits after the recorder
+  test('finishes the launch on the recorder, restarting it when the run left it stopped', async () => {
+    const { rp, fire } = await start();
+    const { recorder } = global.codeceptjs;
+    const tasks = [];
+    recorder.isRunning = () => false;
+    recorder.start = jest.fn();
+    recorder.add = jest.fn((fn) => {
+      tasks.push(fn);
+      return undefined;
+    });
+
+    await fire('event.all.result');
+
+    expect(recorder.start).toHaveBeenCalledTimes(1);
+    expect(rp.finishLaunch).not.toHaveBeenCalled();
+    await tasks[0]();
+    expect(rp.finishLaunch).toHaveBeenCalledTimes(1);
+  });
+});
 
 const finishesOf = (rp, tempId) => rp.finishTestItem.mock.calls.filter(([id]) => id === tempId);
 
@@ -106,8 +137,7 @@ afterEach(() => {
 });
 
 describe('retried test', () => {
-  // Mocha shares the suite ctx between attempts: ctx.test is the running attempt, and
-  // test.passed / test.failed carry the first attempt.
+  // ctx.test is the running attempt
   async function failFirstAttempt() {
     const env = await start();
     await env.fire('event.suite.before', { title: 'Retries' });
@@ -271,7 +301,7 @@ describe('retried test', () => {
 });
 
 describe('meta-steps', () => {
-  // Like CodeceptJS, toString() reads the current args.
+  // toString() reads the current args
   const metaStep = (actor, name, args = [], parent = undefined) => ({
     actor,
     name,
@@ -292,7 +322,7 @@ describe('meta-steps', () => {
     const { calls, results } = env.rp.startTestItem.mock;
     const items = () =>
       calls.map(([{ name }, , parent], i) => ({ id: results[i].value.tempId, name, parent }));
-    // Steps as names, meta-steps as { name, children }.
+    // Meta-steps become { name, children }
     const tree = (parentId) =>
       items()
         .filter((item) => item.parent === parentId)
@@ -344,7 +374,7 @@ describe('meta-steps', () => {
 
   test('a shared MetaStep is named by its args at the time each step was scheduled', async () => {
     const { tree, fire } = await startTest();
-    // CodeceptJS schedules the steps of every call before the recorder runs any of them.
+    // All steps are scheduled first
     const queue = [];
     global.codeceptjs.recorder.add = (task) => queue.push(task);
     const shared = metaStep('loginPage', 'open');
@@ -477,10 +507,23 @@ describe('addLog target', () => {
 
     expect(rp.sendLog.mock.calls[0][0]).toBe(inner.tempId);
   });
+
+  test('output.log is sent to the test, CodeceptJS recorder messages are not', async () => {
+    const { rp, test } = await startTest();
+
+    global.codeceptjs.output.log('[2]  Starting recording promises');
+    global.codeceptjs.output.log('[1] Error | AssertionError: File x not found undefined...');
+    global.codeceptjs.output.log('[1] <teardown>  Stopping recording promises');
+    global.codeceptjs.output.log('user message');
+
+    expect(rp.sendLog.mock.calls).toEqual([
+      [test.tempId, { level: 'TRACE', message: 'user message' }, undefined],
+    ]);
+  });
 });
 
 describe('skipped tests and hook failures', () => {
-  // Mocha-like: tests share the suite ctx and know their parent; suites list their tests.
+  // Tests share ctx, like in Mocha
   function makeSuite(title, tests) {
     const suite = { title, tests: [], suites: [], ctx: {} };
     for (const [testTitle, extra] of Object.entries(tests)) {
@@ -493,7 +536,7 @@ describe('skipped tests and hook failures', () => {
     pending: true,
     opts: { skipInfo: { message, isFastSkipped: true } },
   });
-  // CodeceptJS emits test.failed with the hook name for every test of the suite.
+  // Hook failures repeat for every test
   const failByHook = async (run, suite, err, hookName) => {
     for (const test of suite.tests) await run.fire('event.test.failed', test, err, hookName);
   };
@@ -589,8 +632,9 @@ describe('skipped tests and hook failures', () => {
     await run.fire('event.test.skipped', testOf(suite, 'os skip'));
     await run.fire('event.test.skipped', testOf(suite, 'os todo'));
     await run.fire('event.suite.after', suite);
-    for (const task of queue) await task();
+    for (const task of queue.splice(0)) await task();
     await run.endRun();
+    for (const task of queue.splice(0)) await task();
 
     expect(run.items().map(({ name }) => name)).toEqual(['OnlySkipped', 'os skip', 'os todo']);
     expect(run.item('os skip').parent).toBe(suite.tempId);
@@ -654,7 +698,7 @@ describe('skipped tests and hook failures', () => {
       await run.fire('event.suite.before', suite);
       await run.begin(test);
 
-      // CodeceptJS emits step.before / step.after at scheduling time; the recorder runs later.
+      // Step events come before recorder tasks
       const queue = [];
       const { recorder } = global.codeceptjs;
       const runNow = recorder.add;
@@ -698,7 +742,13 @@ describe('skipped tests and hook failures', () => {
 
     test('starts the suite lazily with the recorder stopped and finishes it after its last test', async () => {
       const run = await startRun();
-      global.codeceptjs.recorder.add = () => Promise.resolve();
+      const { recorder } = global.codeceptjs;
+      const { add } = recorder;
+      recorder.isRunning = () => false;
+      recorder.add = () => Promise.resolve();
+      recorder.start = () => {
+        recorder.add = add;
+      };
       const suite = skippedFeature();
 
       await run.fire('event.test.skipped', testOf(suite, 'fs one'));
@@ -868,7 +918,7 @@ describe('skipped tests and hook failures', () => {
       await run.fire('event.step.after', step);
       await run.fire('event.test.passed', first);
       await failByHook(run, suite, new Error('After boom on 1st'), 'After');
-      // test.after comes also for the never started test.
+      // test.after comes without a start
       for (const test of suite.tests) await run.fire('event.test.after', test);
       await run.fire('event.suite.after', suite);
       await run.endRun();
@@ -908,6 +958,162 @@ describe('skipped tests and hook failures', () => {
       expect(run.errorLogs('AfterSuiteFails')).toHaveLength(1);
       expect(run.errorLogs('AfterSuiteFails')[0][1].message).toContain('AfterSuite boom');
       expect(run.launchStatus()).toBe('failed');
+      run.expectEveryItemFinishedOnce();
+    });
+  });
+
+  describe('AfterSuite failure reported by hook.failed', () => {
+    const afterSuiteHook = (suite, err) => ({
+      hookName: 'AfterSuite',
+      err,
+      ctx: { test: suite.tests[suite.tests.length - 1] },
+    });
+
+    test('CodeceptJS >= 4.2.9: no test.failed, hook.failed after suite.after', async () => {
+      const run = await startRun();
+      const suite = makeSuite('AfterSuiteLate', { 'as one': {}, 'as two': {} });
+      const err = new Error('AfterSuite boom');
+
+      await run.fire('event.suite.before', suite);
+      await run.pass(testOf(suite, 'as one'));
+      await run.pass(testOf(suite, 'as two'));
+      await run.fire('event.suite.after', suite);
+      await run.fire('event.hook.failed', afterSuiteHook(suite, err));
+      await run.endRun();
+
+      expect(run.finishes('AfterSuiteLate')).toEqual([
+        expect.objectContaining({ status: 'failed' }),
+      ]);
+      expect(run.errorLogs('AfterSuiteLate')).toHaveLength(1);
+      expect(run.errorLogs('AfterSuiteLate')[0][1].message).toContain('AfterSuite boom');
+      expect(run.finishes('as one')).toEqual([expect.objectContaining({ status: 'passed' })]);
+      expect(run.launchStatus()).toBe('failed');
+      run.expectEveryItemFinishedOnce();
+    });
+
+    test('CodeceptJS 4 pool worker: all.after finishes the last suite, with a late failure', async () => {
+      const run = await startRun();
+      const suite = makeSuite('PoolSuite', { 'p one': {} });
+
+      await run.fire('event.suite.before', suite);
+      await run.pass(testOf(suite, 'p one'));
+      await run.fire('event.suite.after', suite);
+      await run.fire('event.hook.failed', afterSuiteHook(suite, new Error('AfterSuite boom')));
+      // No all.result in a pool worker.
+      await run.fire('event.all.after');
+
+      expect(run.finishes('PoolSuite')).toEqual([expect.objectContaining({ status: 'failed' })]);
+      expect(run.errorLogs('PoolSuite')).toHaveLength(1);
+    });
+
+    test('CodeceptJS 3: test.failed fan-out and hook.failed log the error once', async () => {
+      const run = await startRun();
+      const suite = makeSuite('AfterSuiteBoth', { 'as one': {} });
+      const err = new Error('AfterSuite boom');
+
+      await run.fire('event.suite.before', suite);
+      await run.pass(testOf(suite, 'as one'));
+      await failByHook(run, suite, err, 'AfterSuite');
+      await run.fire('event.suite.after', suite);
+      await run.fire('event.hook.failed', afterSuiteHook(suite, err));
+      await run.endRun();
+
+      expect(run.finishes('AfterSuiteBoth')).toEqual([
+        expect.objectContaining({ status: 'failed' }),
+      ]);
+      expect(run.errorLogs('AfterSuiteBoth')).toHaveLength(1);
+      run.expectEveryItemFinishedOnce();
+    });
+
+    test('logs the error as it was when the hook failed', async () => {
+      const run = await startRun();
+      const suite = makeSuite('AfterSuiteStack', { 'as one': {} });
+      const err = new Error('AfterSuite boom');
+      const { stack } = err;
+
+      await run.fire('event.suite.before', suite);
+      await run.pass(testOf(suite, 'as one'));
+      await run.fire('event.suite.after', suite);
+      await run.fire('event.hook.failed', afterSuiteHook(suite, err));
+      // CodeceptJS changes err.stack later
+      err.stack = '    at Context.<anonymous>';
+      await run.endRun();
+
+      expect(run.errorLogs('AfterSuiteStack')[0][1].message).toBe(stack);
+    });
+
+    test('other hooks are left to test.failed', async () => {
+      const run = await startRun();
+      const suite = makeSuite('BeforeEachHook', { 'b one': {} });
+
+      await run.fire('event.suite.before', suite);
+      await run.pass(testOf(suite, 'b one'));
+      await run.fire('event.hook.failed', {
+        hookName: 'Before',
+        err: new Error('Before boom'),
+        ctx: { test: testOf(suite, 'b one') },
+      });
+      await run.fire('event.suite.after', suite);
+      await run.endRun();
+
+      expect(run.finishes('BeforeEachHook')[0]).not.toHaveProperty('status');
+      expect(run.errorLogs('BeforeEachHook')).toEqual([]);
+    });
+  });
+
+  describe('two Features in one file: no test.after and suite.after for the first', () => {
+    test('the first suite is finished when the second starts', async () => {
+      const run = await startRun();
+      const first = makeSuite('First', { 'f one': {} });
+      const second = makeSuite('Second', { 's one': {} });
+
+      await run.fire('event.suite.before', first);
+      await run.begin(testOf(first, 'f one'));
+      await run.fire('event.test.passed', testOf(first, 'f one'));
+      await run.fire('event.suite.before', second);
+      await run.pass(testOf(second, 's one'));
+      await run.fire('event.suite.after', second);
+      await run.endRun();
+
+      expect(run.item('f one').parent).toBe(first.tempId);
+      expect(run.item('s one').parent).toBe(second.tempId);
+      run.expectEveryItemFinishedOnce();
+    });
+
+    test('the last open suite is finished at the end of the run', async () => {
+      const run = await startRun();
+      const suite = makeSuite('Alone', { only: {} });
+      let queue = Promise.resolve();
+      global.codeceptjs.recorder.add = (fn) => {
+        queue = queue.then(fn);
+        return queue;
+      };
+
+      await run.fire('event.suite.before', suite);
+      await run.begin(testOf(suite, 'only'));
+      await run.fire('event.test.passed', testOf(suite, 'only'));
+      await run.endRun();
+
+      run.expectEveryItemFinishedOnce();
+    });
+
+    test('the failed step of the first suite is finished too', async () => {
+      const run = await startRun();
+      const first = makeSuite('First', { 'f one': {} });
+      const second = makeSuite('Second', { 's one': {} });
+      const step = { toString: () => 'I fail', status: 'failed' };
+
+      await run.fire('event.suite.before', first);
+      await run.begin(testOf(first, 'f one'));
+      await run.fire('event.step.before', step);
+      await run.fire('event.step.failed', step);
+      await run.fire('event.test.failed', testOf(first, 'f one'), new Error('boom'));
+      await run.fire('event.suite.before', second);
+      await run.pass(testOf(second, 's one'));
+      await run.fire('event.suite.after', second);
+      await run.endRun();
+
+      expect(run.finishes('I fail')).toEqual([expect.objectContaining({ status: 'failed' })]);
       run.expectEveryItemFinishedOnce();
     });
   });

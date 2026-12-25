@@ -12,10 +12,12 @@ const { EVENTS } = require('@reportportal/client-javascript/constants');
 jest.mock('@reportportal/client-javascript', () => jest.fn());
 
 function makeCodeceptStub() {
+  const codeceptConfig = {};
   const handlers = new Map();
   return {
     handlers,
     codeceptjs: {
+      config: { get: () => codeceptConfig },
       event: {
         dispatcher: {
           on: (name, listener) => {
@@ -24,7 +26,8 @@ function makeCodeceptStub() {
           },
         },
         emit: () => {},
-        all: { before: 'event.all.before', result: 'event.all.result' },
+        all: { before: 'event.all.before', after: 'event.all.after', result: 'event.all.result' },
+        hook: { failed: 'event.hook.failed' },
         workers: { before: 'event.workers.before', result: 'event.workers.result' },
         suite: { before: 'event.suite.before', after: 'event.suite.after' },
         test: {
@@ -41,7 +44,11 @@ function makeCodeceptStub() {
           passed: 'event.step.passed',
         },
       },
-      recorder: { add: (fn) => (typeof fn === 'function' ? fn() : undefined) },
+      recorder: {
+        add: (fn) => (typeof fn === 'function' ? fn() : undefined),
+        isRunning: () => true,
+        start: () => {},
+      },
       output: {
         log: () => {},
         debug: () => {},
@@ -72,6 +79,7 @@ function makeRpClientImpl() {
 function loadFromSrc(ClientImpl = makeRpClientImpl()) {
   jest.resetModules();
   const ctx = makeCodeceptStub();
+  jest.doMock('codeceptjs', () => ctx.codeceptjs);
   global.codeceptjs = ctx.codeceptjs;
   const RPClient = require('@reportportal/client-javascript');
   RPClient.mockImplementation(ClientImpl);
@@ -194,6 +202,7 @@ describe('plugin listener registration on process', () => {
     const suite = { title: 'Checkout', tempId: undefined };
     await fire({ handlers }, 'event.suite.before', suite);
     await fire({ handlers }, 'event.suite.after', suite);
+    await fire({ handlers }, 'event.all.result');
     const [, suitePayload] = rp.finishTestItem.mock.calls[0];
     expect(suitePayload.attributes).toBeUndefined();
     expect(suitePayload.description).toBeUndefined();
@@ -266,6 +275,7 @@ describe('plugin buffers metadata keyed by tempId and merges into finishTestItem
 
     rp.finishTestItem.mockClear();
     await fire({ handlers }, 'event.suite.after', suite);
+    await fire({ handlers }, 'event.all.result');
     expect(rp.finishTestItem).toHaveBeenCalledTimes(1);
     const [, suitePayload] = rp.finishTestItem.mock.calls[0];
     expect(suitePayload.attributes).toEqual([{ key: 's', value: 'x' }]);
@@ -282,6 +292,7 @@ describe('plugin buffers metadata keyed by tempId and merges into finishTestItem
     await fire({ handlers }, 'event.suite.before', suite);
     mod.ReportingApi.setSuiteDescription('s');
     await fire({ handlers }, 'event.suite.after', suite);
+    await fire({ handlers }, 'event.all.result');
     const [, suitePayload] = rp.finishTestItem.mock.calls[0];
     expect(suitePayload.description).toBe('s');
   });
@@ -296,6 +307,7 @@ describe('plugin buffers metadata keyed by tempId and merges into finishTestItem
     await fire({ handlers }, 'event.suite.before', suite);
     process.emit(EVENTS.SET_DESCRIPTION, { text: 'x', suite: 'Some Other Name' });
     await fire({ handlers }, 'event.suite.after', suite);
+    await fire({ handlers }, 'event.all.result');
     const [, suitePayload] = rp.finishTestItem.mock.calls[0];
     expect(suitePayload.description).toBe('x');
   });
@@ -315,6 +327,7 @@ describe('plugin buffers metadata keyed by tempId and merges into finishTestItem
     const suite2 = { title: 'S2', tempId: undefined };
     await fire({ handlers }, 'event.suite.before', suite2);
     await fire({ handlers }, 'event.suite.after', suite2);
+    await fire({ handlers }, 'event.all.result');
     const [, suitePayload] = rp.finishTestItem.mock.calls[1];
     expect(suitePayload.attributes).toBeUndefined();
   });
@@ -377,7 +390,7 @@ describe('plugin buffers metadata keyed by tempId and merges into finishTestItem
     await fire({ handlers }, 'event.suite.before', { title: 'S', tempId: undefined });
     const test = { title: 'T1', tempId: undefined };
     await fire({ handlers }, 'event.test.before', test);
-    // Simulate call from inside a nested meta-step: still just a process.emit with no suite.
+    // A call inside a meta-step
     process.emit(EVENTS.ADD_ATTRIBUTES, { attributes: [{ key: 'ms', value: 'v' }] });
     rp.finishTestItem.mockClear();
     await fire({ handlers }, 'event.test.passed', test);
@@ -397,12 +410,12 @@ describe('plugin buffers metadata keyed by tempId and merges into finishTestItem
     await fire({ handlers }, 'event.test.before', testA);
     process.emit(EVENTS.ADD_ATTRIBUTES, { attributes: [{ key: 'A', value: '1' }] });
 
-    // Start test B before A has finished: emulates concurrent async finish.
+    // B starts before A finishes
     const testB = { title: 'B', tempId: undefined };
     await fire({ handlers }, 'event.test.before', testB);
-    // A's tempId is captured at emit time, so stepping into B must not stomp A's buffer.
+    // A must keep its own attributes
     rp.finishTestItem.mockClear();
-    // Finish A (failed) — should still receive its own attributes via tempId lookup.
+    // A fails after B started
     await fire({ handlers }, 'event.test.failed', testA, new Error('boom'));
     const { calls } = rp.finishTestItem.mock;
     const aCall = calls.find((c) => c[0] === testA.tempId);
@@ -483,7 +496,7 @@ describe('plugin buffers metadata keyed by tempId and merges into finishTestItem
     expect(payload.attributes).toEqual([{ key: 'w1', value: 'x' }]);
     await fire(ctx1, 'event.all.result');
 
-    // Simulate a second worker process by resetting modules and loading a fresh plugin.
+    // A second worker process
     const impl2 = makeRpClientImpl();
     const ctx2 = loadFromSrc(impl2);
     ctx2.mod(validConfig);
@@ -508,8 +521,7 @@ describe('plugin buffers metadata keyed by tempId and merges into finishTestItem
     const test = { title: 'T', tempId: undefined };
     await fire({ handlers }, 'event.test.before', test);
 
-    // A payload whose `suite` getter throws exercises the catch branch
-    // without taking out the worker.
+    // The getter throws on purpose
     const addAttrsPayload = {
       attributes: [{ key: 'ok', value: 'v' }],
       get suite() {
@@ -567,9 +579,14 @@ describe('secondary entry point ./reportingApi does not load the plugin', () => 
     expect(typeof reportingApi.ReportingApi.setSuiteDescription).toBe('function');
   });
 
-  test('requiring ../src without global.codeceptjs throws (proves the two entry points are independent)', () => {
+  test('requiring ../src throws when codeceptjs cannot be loaded (proves the two entry points are independent)', () => {
     jest.resetModules();
     expect(global.codeceptjs).toBeUndefined();
+    // codeceptjs is not installed
+    jest.doMock('codeceptjs', () => {
+      throw new Error('cannot resolve codeceptjs');
+    });
     expect(() => require('../src')).toThrow();
+    jest.dontMock('codeceptjs');
   });
 });

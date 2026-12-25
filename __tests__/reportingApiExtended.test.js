@@ -33,11 +33,13 @@ const validConfig = {
 };
 
 function makeCodeceptStub({ shareStore = new Map() } = {}) {
+  const codeceptConfig = {};
   const handlers = new Map();
   return {
     handlers,
     store: shareStore,
     codeceptjs: {
+      config: { get: () => codeceptConfig },
       event: {
         dispatcher: {
           on: (name, listener) => {
@@ -46,7 +48,8 @@ function makeCodeceptStub({ shareStore = new Map() } = {}) {
           },
         },
         emit: () => {},
-        all: { before: 'event.all.before', result: 'event.all.result' },
+        all: { before: 'event.all.before', after: 'event.all.after', result: 'event.all.result' },
+        hook: { failed: 'event.hook.failed' },
         workers: { before: 'event.workers.before', result: 'event.workers.result' },
         suite: { before: 'event.suite.before', after: 'event.suite.after' },
         test: {
@@ -63,7 +66,11 @@ function makeCodeceptStub({ shareStore = new Map() } = {}) {
           passed: 'event.step.passed',
         },
       },
-      recorder: { add: (fn) => (typeof fn === 'function' ? fn() : undefined) },
+      recorder: {
+        add: (fn) => (typeof fn === 'function' ? fn() : undefined),
+        isRunning: () => true,
+        start: () => {},
+      },
       output: {
         log: () => {},
         debug: () => {},
@@ -102,6 +109,7 @@ function makeRpClientImpl() {
 function loadFromSrc(stubOptions) {
   jest.resetModules();
   const ctx = makeCodeceptStub(stubOptions);
+  jest.doMock('codeceptjs', () => ctx.codeceptjs);
   global.codeceptjs = ctx.codeceptjs;
   const impl = makeRpClientImpl();
   require('@reportportal/client-javascript').mockImplementation(impl);
@@ -306,6 +314,7 @@ describe('testCaseId reporting', () => {
 
     rp.finishTestItem.mockClear();
     await fire('event.suite.after', suite);
+    await fire('event.all.result');
     expect(rp.finishTestItem).toHaveBeenCalledWith(
       suite.tempId,
       expect.objectContaining({ testCaseId: 'TC-SUITE' }),
@@ -351,6 +360,7 @@ describe('status overrides', () => {
     mod.ReportingApi.setSuiteStatus(STATUSES.CANCELLED);
     rp.finishTestItem.mockClear();
     await fire('event.suite.after', suite);
+    await fire('event.all.result');
     expect(rp.finishTestItem).toHaveBeenCalledWith(
       suite.tempId,
       expect.objectContaining({ status: STATUSES.CANCELLED }),
