@@ -1,4 +1,23 @@
 ### Added
+* CodeceptJS 4.x versions support (Node.js `>=22.12` is required for CodeceptJS 4).
+* `ReportingApi` with the methods for attributes, description, test case id, statuses and logs of tests, suites and launch.
+* `@reportportal/agent-js-codecept/reportingApi` entry point, to import `ReportingApi` without loading the plugin.
+* Code reference and test case id reporting for suites and tests.
+* `skippedIsNotIssue` option.
+* `headers`, `launchUuidPrint`, `launchUuidPrintOutput` and `isLaunchMergeRequired` options, passed to the ReportPortal client.
+* TypeScript type definitions.
+
+### Changed
+* **Breaking change** Drop support of CodeceptJS below 3.7.5. The version [0.2.4](https://www.npmjs.com/package/@reportportal/agent-js-codecept/v/0.2.4) is the latest that supports it.
+* **Breaking change** Screenshots on failure are no longer taken with the `Protractor`, `Nightmare` and `TestCafe` helpers. The version [0.2.4](https://www.npmjs.com/package/@reportportal/agent-js-codecept/v/0.2.4) is the latest that supports them.
+* `run-workers` starts the shared launch in the `bootstrapAll` hook. Custom scripts must call `workers.bootstrapAll()` before `workers.run()`.
+
+### Fixed
+* Retried tests are reported as retries of one test.
+* Skipped tests reporting, including `Feature.skip`, `Scenario.todo` and `this.skip()`.
+* `BeforeSuite`, `Before`, `After` and `AfterSuite` hook failures reporting.
+
+### Added
 * `apiKey` option — primary authentication key (replaces the deprecated `token`).
 * `restClientConfig` option — opaque passthrough to the ReportPortal HTTP
   client enabling proxy, timeout, retry, and custom header configuration.
